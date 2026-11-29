@@ -288,6 +288,57 @@ function _restcall_mocked(method, url, headers, payload; query)
             "message" => "",
             "registries" => packages_registries,
         ) |> jsonresponse(status)
+    elseif (method == :POST) && endswith(url, "app/sync/start")
+        MOCK_JULIAHUB_STATE[:app_sync_start_payload] = payload
+        MOCK_JULIAHUB_STATE[:app_sync_start_headers] = headers
+        MOCK_JULIAHUB_STATE[:app_sync_start_query] = query
+        MOCK_JULIAHUB_STATE[:app_sync_start_url] = url
+        status = get(MOCK_JULIAHUB_STATE, :app_sync_start_status, 200)
+        body = get(MOCK_JULIAHUB_STATE, :app_sync_start_body) do
+            Dict("success" => true, "message" => "")
+        end
+        if body isa AbstractDict
+            jsonresponse(status)(body)
+        else
+            JuliaHub._RESTResponse(status, string(body))
+        end
+    elseif (method == :GET) && endswith(url, "app/sync/status")
+        MOCK_JULIAHUB_STATE[:app_sync_status_query] = query
+        MOCK_JULIAHUB_STATE[:app_sync_status_url] = url
+        status = get(MOCK_JULIAHUB_STATE, :app_sync_status_code, 200)
+        body = get(MOCK_JULIAHUB_STATE, :app_sync_status_body) do
+            # JuliaHub 26.4 shape: per-registry last/next timestamps only.
+            Dict(
+                "success" => true,
+                "running" => false,
+                "basic_sync_running" => false,
+                "docs_sync_running" => false,
+                "osv_sync_running" => false,
+                "basic_sync_time_start" => "2026-09-22T10:00:03.118+00:00",
+                "basic_sync_time_finish" => "2026-09-22T10:04:41.512+00:00",
+                "docs_sync_time_start" => "2026-09-22T10:04:42.020+00:00",
+                "docs_sync_time_finish" => "2026-09-22T10:05:30.884+00:00",
+                "osv_sync_time_start" => "2026-09-22T10:05:31.301+00:00",
+                "osv_sync_time_finish" => "2026-09-22T10:05:47.090+00:00",
+                "latest" => "12 minutes ago",
+                "sync_request_queued" => false,
+                "registries" => Dict(
+                    "General" => Dict(
+                        "basic_sync_last_update" => "2026-09-22T10:04:41.512+00:00",
+                        "basic_sync_next_update" => "2026-09-22T10:16:47.090+00:00",
+                    ),
+                    "MyCompanyRegistry" => Dict(
+                        "basic_sync_last_update" => "2026-09-22T10:04:41.512+00:00",
+                        "basic_sync_next_update" => "2026-09-22T10:16:47.090+00:00",
+                    ),
+                ),
+            )
+        end
+        if body isa AbstractDict
+            jsonresponse(status)(body)
+        else
+            JuliaHub._RESTResponse(status, string(body))
+        end
     elseif (method == :GET) && endswith(url, "app/applications/default")
         r = if apiv >= v"0.0.1"
             Dict{String, Any}(

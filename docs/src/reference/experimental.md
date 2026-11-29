@@ -10,8 +10,17 @@ JuliaHub.Experimental
 
 ## Reference
 
+[`JuliaHub.Experimental.sync_registries`](@ref) and
+[`JuliaHub.Experimental.registry_sync_status`](@ref) wrap the
+[registry sync REST API](https://help.juliahub.com/juliahub/stable/registering/sync_api.html).
+
 ```@docs
 JuliaHub.Experimental.Registry
 JuliaHub.Experimental.registries
 JuliaHub.Experimental.register_package
+JuliaHub.Experimental.sync_registries
+JuliaHub.Experimental.registry_sync_status
+JuliaHub.Experimental.RegistrySyncStatus
+JuliaHub.Experimental.RegistrySyncInfo
+JuliaHub.Experimental.RegistryCommit
 ```
