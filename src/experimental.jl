@@ -186,5 +186,6 @@ function registries end
 function register_package end
 function sync_registries end
 function registry_sync_status end
+function wait_registry_sync end
 
 end

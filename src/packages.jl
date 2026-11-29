@@ -326,13 +326,16 @@ due. The names are sent as a JSON body (`{"registries": [...]}`) and never as a 
 string: a query string would replace the body.
 
 The call is asynchronous. Returning means the request was queued, not that the sync has
-finished. To wait for it, record `basic_sync_time_finish` from
-[`JuliaHub.Experimental.registry_sync_status`](@ref) first, then poll until that timestamp
-changes. It only moves forward. On JuliaHub versions after 26.4,
-`registries[name].mirrored_at` is the
-per-registry equivalent. A finished cycle has fetched the registry; a version held back
-by `hold_reason` is not installable until the hold ends. Disabled registries are never
-synced, even when named.
+finished. [`JuliaHub.Experimental.wait_registry_sync`](@ref) waits for that cycle. Pass
+it the [`JuliaHub.Experimental.registry_sync_status`](@ref) result from before this call.
+A cycle that is already running can move `basic_sync_time_finish` before the queued
+request starts, so that timestamp changing is not by itself proof that this request has
+finished.
+
+A finished cycle has fetched the registry. A version held back by `hold_reason` is not
+installable until the hold ends. Disabled registries are never synced, even when named.
+On JuliaHub versions after 26.4, `registries[name].mirrored_at` is when that registry
+was last fetched.
 
 On JuliaHub 26.4 and earlier, only one request can be waiting. A second request made
 while `sync_request_queued` is `true` is accepted but ignored, including its registry
@@ -430,4 +433,96 @@ function Experimental.registry_sync_status(auth::Authentication)
         throw(JuliaHubError(isempty(message) ? msg : message))
     end
     return _parse_registry_sync_status(r.json)
+end
+
+# JuliaHub 26.4 and earlier omit auto_sync and default_sync_interval_sec.
+_registry_sync_is_legacy(status::Experimental.RegistrySyncStatus) =
+    isnothing(status.auto_sync) && isnothing(status.default_sync_interval_sec)
+
+"""
+    JuliaHub.Experimental.wait_registry_sync(
+        auth::Authentication,
+        before::Experimental.RegistrySyncStatus;
+        [interval::Real = 5],
+        [maxtime::Real = 900]
+    ) -> Experimental.RegistrySyncStatus
+
+Wait until the package-sync cycle that follows a [`sync_registries`](@ref) call has
+finished.
+
+`before` must be the [`registry_sync_status`](@ref) value read before that call. The
+wait returns the first status in which package sync is not running and
+`basic_sync_time_finish` has moved, except that a cycle already running in `before` does
+not count: that cycle can update `basic_sync_time_finish` before the queued request
+starts. A new cycle has a different `basic_sync_time_start`.
+
+Returning means the cycle finished successfully. It does not mean a version held back
+by `hold_reason` is installable yet.
+
+On JuliaHub 26.4 and earlier, a second request made while `sync_request_queued` is
+already `true` is ignored. If `before` shows that, this throws an
+[`InvalidRequestError`](@ref) instead of waiting for some other request's cycle. Later
+releases are recognized by `auto_sync` or `default_sync_interval_sec` being present, and
+those do queue the extra request.
+
+Throws a [`JuliaHubError`](@ref) if no such cycle has finished within `maxtime` seconds.
+`interval` is how long to sleep between status reads.
+
+# Example
+
+```
+using JuliaHub
+auth = JuliaHub.authenticate("juliahub.com")
+before = JuliaHub.Experimental.registry_sync_status(auth)
+JuliaHub.Experimental.sync_registries(auth, "MyCompanyRegistry")
+JuliaHub.Experimental.wait_registry_sync(auth, before)
+```
+
+$(Experimental._DOCS_EXPERIMENTAL_API)
+"""
+function Experimental.wait_registry_sync(
+    auth::Authentication,
+    before::Experimental.RegistrySyncStatus;
+    interval::Real=5,
+    maxtime::Real=900,
+)
+    interval < 0 && throw(ArgumentError("interval must be non-negative"))
+    maxtime <= 0 && throw(ArgumentError("maxtime must be positive"))
+    if before.sync_request_queued && _registry_sync_is_legacy(before)
+        throw(
+            InvalidRequestError(
+                "A registry sync is already queued. On JuliaHub 26.4 and earlier a second " *
+                "request is ignored, so this wait cannot tell when the request just made has finished.",
+            ),
+        )
+    end
+    # A cycle already running at `before` may finish before the request queued by
+    # sync_registries starts. Its basic_sync_time_start does not change. Ignore that
+    # completion, then accept the next one.
+    start0 = before.basic_sync_time_start
+    finish0 = before.basic_sync_time_finish
+    running0 = before.basic_sync_running
+    deadline = time() + Float64(maxtime)
+    last = before
+    while true
+        last = Experimental.registry_sync_status(auth)
+        finish = last.basic_sync_time_finish
+        completed = !last.basic_sync_running && !isnothing(finish) && finish != finish0
+        new_cycle = last.basic_sync_time_start != start0
+        if completed && (!running0 || new_cycle)
+            return last
+        end
+        if completed && running0 && !new_cycle
+            finish0 = finish
+            running0 = false
+        end
+        time() >= deadline && break
+        sleep(min(Float64(interval), deadline - time()))
+    end
+    text = sprint(show, MIME"text/plain"(), last)
+    throw(
+        JuliaHubError(
+            "Timed out after $(maxtime) seconds waiting for a registry sync to finish.\n$(text)"
+        ),
+    )
 end

@@ -306,33 +306,40 @@ function _restcall_mocked(method, url, headers, payload; query)
         MOCK_JULIAHUB_STATE[:app_sync_status_query] = query
         MOCK_JULIAHUB_STATE[:app_sync_status_url] = url
         status = get(MOCK_JULIAHUB_STATE, :app_sync_status_code, 200)
-        body = get(MOCK_JULIAHUB_STATE, :app_sync_status_body) do
-            # JuliaHub 26.4 shape: per-registry last/next timestamps only.
-            Dict(
-                "success" => true,
-                "running" => false,
-                "basic_sync_running" => false,
-                "docs_sync_running" => false,
-                "osv_sync_running" => false,
-                "basic_sync_time_start" => "2026-09-22T10:00:03.118+00:00",
-                "basic_sync_time_finish" => "2026-09-22T10:04:41.512+00:00",
-                "docs_sync_time_start" => "2026-09-22T10:04:42.020+00:00",
-                "docs_sync_time_finish" => "2026-09-22T10:05:30.884+00:00",
-                "osv_sync_time_start" => "2026-09-22T10:05:31.301+00:00",
-                "osv_sync_time_finish" => "2026-09-22T10:05:47.090+00:00",
-                "latest" => "12 minutes ago",
-                "sync_request_queued" => false,
-                "registries" => Dict(
-                    "General" => Dict(
-                        "basic_sync_last_update" => "2026-09-22T10:04:41.512+00:00",
-                        "basic_sync_next_update" => "2026-09-22T10:16:47.090+00:00",
+        script = get(MOCK_JULIAHUB_STATE, :app_sync_status_script, nothing)
+        body = if script isa AbstractVector && !isempty(script)
+            next = popfirst!(script)
+            MOCK_JULIAHUB_STATE[:app_sync_status_body] = next
+            next
+        else
+            get(MOCK_JULIAHUB_STATE, :app_sync_status_body) do
+                # JuliaHub 26.4 shape: per-registry last/next timestamps only.
+                Dict(
+                    "success" => true,
+                    "running" => false,
+                    "basic_sync_running" => false,
+                    "docs_sync_running" => false,
+                    "osv_sync_running" => false,
+                    "basic_sync_time_start" => "2026-09-22T10:00:03.118+00:00",
+                    "basic_sync_time_finish" => "2026-09-22T10:04:41.512+00:00",
+                    "docs_sync_time_start" => "2026-09-22T10:04:42.020+00:00",
+                    "docs_sync_time_finish" => "2026-09-22T10:05:30.884+00:00",
+                    "osv_sync_time_start" => "2026-09-22T10:05:31.301+00:00",
+                    "osv_sync_time_finish" => "2026-09-22T10:05:47.090+00:00",
+                    "latest" => "12 minutes ago",
+                    "sync_request_queued" => false,
+                    "registries" => Dict(
+                        "General" => Dict(
+                            "basic_sync_last_update" => "2026-09-22T10:04:41.512+00:00",
+                            "basic_sync_next_update" => "2026-09-22T10:16:47.090+00:00",
+                        ),
+                        "MyCompanyRegistry" => Dict(
+                            "basic_sync_last_update" => "2026-09-22T10:04:41.512+00:00",
+                            "basic_sync_next_update" => "2026-09-22T10:16:47.090+00:00",
+                        ),
                     ),
-                    "MyCompanyRegistry" => Dict(
-                        "basic_sync_last_update" => "2026-09-22T10:04:41.512+00:00",
-                        "basic_sync_next_update" => "2026-09-22T10:16:47.090+00:00",
-                    ),
-                ),
-            )
+                )
+            end
         end
         if body isa AbstractDict
             jsonresponse(status)(body)

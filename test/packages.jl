@@ -543,4 +543,209 @@ end
             empty!(MOCK_JULIAHUB_STATE)
         end
     end
+
+    @testset "wait_registry_sync" begin
+        start0 = "2026-09-22T10:00:03.118+00:00"
+        finish0 = "2026-09-22T10:04:41.512+00:00"
+        start1 = "2026-09-22T10:20:00.000+00:00"
+        finish1 = "2026-09-22T10:24:00.000+00:00"
+        finish2 = "2026-09-22T10:31:00.000+00:00"
+        function sync_body(;
+            running=false,
+            basic_sync_running::Union{Nothing, Bool}=nothing,
+            basic_sync_time_start=start0,
+            basic_sync_time_finish=finish0,
+            sync_request_queued=false,
+            kwargs...,
+        )
+            if basic_sync_running === nothing
+                basic_sync_running = running
+            end
+            return minimal_sync_status(;
+                running,
+                basic_sync_running,
+                basic_sync_time_start,
+                basic_sync_time_finish,
+                sync_request_queued,
+                kwargs...,
+            )
+        end
+
+        @testset "returns when an idle sync finishes" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_script] = [
+                sync_body(; auto_sync=true, default_sync_interval_sec=420),
+                sync_body(;
+                    running=true,
+                    basic_sync_time_start=start1,
+                    auto_sync=true,
+                    default_sync_interval_sec=420,
+                ),
+                sync_body(;
+                    basic_sync_time_start=start1,
+                    basic_sync_time_finish=finish1,
+                    auto_sync=true,
+                    default_sync_interval_sec=420,
+                ),
+            ]
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                status = JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=5
+                )
+                @test status.basic_sync_running === false
+                @test status.basic_sync_time_finish == JuliaHub._parse_tz(finish1)
+                @test status.basic_sync_time_start == JuliaHub._parse_tz(start1)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "ignores a cycle that was already running" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_script] = [
+                sync_body(; running=true, auto_sync=true, default_sync_interval_sec=420),
+                # The in-flight cycle finishes. Same start time, so this is not the request.
+                sync_body(;
+                    basic_sync_time_finish=finish1,
+                    auto_sync=true,
+                    default_sync_interval_sec=420,
+                ),
+                sync_body(;
+                    running=true,
+                    basic_sync_time_start=start1,
+                    basic_sync_time_finish=finish1,
+                    auto_sync=true,
+                    default_sync_interval_sec=420,
+                ),
+                sync_body(;
+                    basic_sync_time_start=start1,
+                    basic_sync_time_finish=finish2,
+                    auto_sync=true,
+                    default_sync_interval_sec=420,
+                ),
+            ]
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                @test before.basic_sync_running === true
+                status = JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=5
+                )
+                @test status.basic_sync_time_finish == JuliaHub._parse_tz(finish2)
+                @test status.basic_sync_time_start == JuliaHub._parse_tz(start1)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "a new start time is the queued cycle, even if it is already running" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_script] = [
+                sync_body(; running=true, auto_sync=true),
+                sync_body(;
+                    running=true,
+                    basic_sync_time_start=start1,
+                    basic_sync_time_finish=finish1,
+                    auto_sync=true,
+                ),
+                sync_body(;
+                    basic_sync_time_start=start1,
+                    basic_sync_time_finish=finish2,
+                    auto_sync=true,
+                ),
+            ]
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                status = JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=5
+                )
+                @test status.basic_sync_time_finish == JuliaHub._parse_tz(finish2)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "a failed cycle does not count as finished" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            failed = sync_body(;
+                basic_sync_time_start=start1, auto_sync=true, default_sync_interval_sec=420
+            )
+            MOCK_JULIAHUB_STATE[:app_sync_status_script] = [
+                sync_body(; auto_sync=true, default_sync_interval_sec=420), failed
+            ]
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                err = @test_throws JuliaHub.JuliaHubError JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=0.05
+                )
+                @test occursin("Timed out", err.value.msg)
+                @test occursin("package sync finished", err.value.msg)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "times out while the finish time stays put" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_script] = [
+                sync_body(; auto_sync=true, default_sync_interval_sec=420)
+            ]
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                err = @test_throws JuliaHub.JuliaHubError JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=0.05
+                )
+                @test occursin("Timed out after 0.05 seconds", err.value.msg)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "JuliaHub 26.4 ignores a request made while one is queued" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_body] = sync_body(; sync_request_queued=true)
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                err = @test_throws JuliaHub.InvalidRequestError JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=5
+                )
+                @test occursin("already queued", err.value.msg)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "a later release still waits when a request is already queued" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_script] = [
+                sync_body(;
+                    sync_request_queued=true, auto_sync=true, default_sync_interval_sec=420
+                ),
+                sync_body(;
+                    basic_sync_time_start=start1,
+                    basic_sync_time_finish=finish1,
+                    auto_sync=true,
+                    default_sync_interval_sec=420,
+                ),
+            ]
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                @test before.sync_request_queued === true
+                status = JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=5
+                )
+                @test status.basic_sync_time_finish == JuliaHub._parse_tz(finish1)
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
+        @testset "rejects a non-positive timeout" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            MOCK_JULIAHUB_STATE[:app_sync_status_body] = sync_body(; auto_sync=true)
+            Mocking.apply(mocking_patch) do
+                before = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                @test_throws ArgumentError JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=-1, maxtime=5
+                )
+                @test_throws ArgumentError JuliaHub.Experimental.wait_registry_sync(
+                    DEFAULT_GLOBAL_MOCK_AUTH, before; interval=0, maxtime=0
+                )
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+    end
 end

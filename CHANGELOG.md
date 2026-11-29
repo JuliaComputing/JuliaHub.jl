@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * `JuliaHub.project_deployment_specs` and `JuliaHub.deploy_project` allow listing the deployment specifications of a deployable project, and starting a new project deployment, respectively. ([#180])
 * `JuliaHub.job_usage` returns your current compute usage (active jobs, and the vCPUs and GPUs allocated to them) together with your per-user compute limits, so that you can check whether a job fits before submitting it. It requires a JuliaHub instance that supports reporting compute usage. ([#181])
 * `Job` objects now have `ncpu`, `memory` and `nnodes` properties, describing the compute resources allocated to the job. Note that `memory` is the memory of each node, not the per-vCPU value that the JuliaHub job APIs report. ([#181])
-* `JuliaHub.Experimental.sync_registries` requests a registry synchronization, and `JuliaHub.Experimental.registry_sync_status` reports whether that sync has finished and what each registry is serving. A CI job can use them to make a newly registered package version installable without waiting for the next scheduled cycle. ([#106])
+* `JuliaHub.Experimental.sync_registries` requests a registry synchronization, and `JuliaHub.Experimental.registry_sync_status` reports whether that sync has finished and what each registry is serving. `JuliaHub.Experimental.wait_registry_sync` waits until the package-sync cycle that follows a request has finished, and does not treat a cycle that was already running as that request. A CI job can use them to make a newly registered package version installable without waiting for the next scheduled cycle. ([#106])
 
 ### Fixed
 
