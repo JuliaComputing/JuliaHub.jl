@@ -123,8 +123,8 @@ Package sync (`basic_sync_*`) is the phase that makes new package versions insta
 `docs_sync_*` is documentation generation, and `osv_sync_*` is the vulnerability database
 (present from JuliaHub 26.4). A `*_time_finish` value moves forward only when that phase
 completes successfully, so its age is how stale the platform is. Timestamps are converted
-to the local timezone. JSON `null`, and fields a JuliaHub version does not send, are
-`nothing`.
+to the local timezone, and digits past milliseconds are truncated. JSON `null`, and fields
+a JuliaHub version does not send, are `nothing`.
 
 * `running :: Bool`: whether any phase is in progress.
 * `basic_sync_running :: Bool`

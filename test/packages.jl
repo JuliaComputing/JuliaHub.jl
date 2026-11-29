@@ -426,6 +426,39 @@ end
             empty!(MOCK_JULIAHUB_STATE)
         end
 
+        @testset "sub-millisecond timestamps are truncated" begin
+            empty!(MOCK_JULIAHUB_STATE)
+            micro = "2026-09-22T10:04:41.512345+00:00"
+            MOCK_JULIAHUB_STATE[:app_sync_status_body] = minimal_sync_status(
+                Dict(
+                    "MyCompanyRegistry" => Dict(
+                        "mirrored_at" => "2026-09-22T10:01:10.204999+00:00",
+                        "synced_commit" => Dict(
+                            "sha" => "abc",
+                            "time" => "2026-09-22T09:58:00.100001+00:00",
+                            "message" => "New version",
+                        ),
+                        "held_until" => "2026-09-23T10:01:10.000001+00:00",
+                    ),
+                );
+                basic_sync_time_start=micro,
+                basic_sync_time_finish=micro,
+                docs_sync_time_finish="2026-09-22T10:05:30.884000+00:00",
+            )
+            Mocking.apply(mocking_patch) do
+                status = JuliaHub.Experimental.registry_sync_status(DEFAULT_GLOBAL_MOCK_AUTH)
+                @test status.basic_sync_time_start ==
+                    JuliaHub._parse_tz("2026-09-22T10:04:41.512+00:00")
+                @test status.basic_sync_time_finish == status.basic_sync_time_start
+                @test Dates.millisecond(status.docs_sync_time_finish) == 884
+                registry = status.registries["MyCompanyRegistry"]
+                @test Dates.millisecond(registry.mirrored_at) == 204
+                @test Dates.millisecond(registry.synced_commit.time) == 100
+                @test Dates.millisecond(registry.held_until) == 0
+            end
+            empty!(MOCK_JULIAHUB_STATE)
+        end
+
         @testset "null timestamps and omitted registries" begin
             empty!(MOCK_JULIAHUB_STATE)
             MOCK_JULIAHUB_STATE[:app_sync_status_body] = minimal_sync_status(;

@@ -77,6 +77,25 @@ end
         @test t.timezone == JuliaHub._localtz()
         @test Dates.millisecond(t) == 123
     end
+    # Six digits, as in job-file upload times, and a nonzero remainder that must not round up.
+    let t = JuliaHub._parse_tz("2023-03-15T07:56:49.953077+00:00")
+        @test Dates.millisecond(t) == 953
+        @test t == JuliaHub._parse_tz("2023-03-15T07:56:49.953+00:00")
+    end
+    let t = JuliaHub._parse_tz("2022-06-27T19:47:45.37875+00:00")
+        @test Dates.millisecond(t) == 378
+    end
+    let t = JuliaHub._parse_tz("2026-09-22T10:04:41.5125+00:00")
+        @test Dates.millisecond(t) == 512
+        @test t == JuliaHub._parse_tz("2026-09-22T10:04:41.512+00:00")
+    end
+    let t = JuliaHub._parse_tz("2022-10-14T01:39:43.237001-04:00")
+        @test Dates.millisecond(t) == 237
+        @test t == JuliaHub._parse_tz("2022-10-14T01:39:43.237-04:00")
+    end
+    let t = JuliaHub._parse_tz("2026-09-22T10:05:30.884000+00:00")
+        @test Dates.millisecond(t) == 884
+    end
     @test_throws JuliaHub.JuliaHubError JuliaHub._parse_tz("2022-10-12T05:30:31.+00:00")
     let t = JuliaHub._parse_tz("2022-10-12T05:30:31+00:00")
         @test t isa TimeZones.ZonedDateTime
@@ -85,6 +104,9 @@ end
     end
     @test_throws JuliaHub.JuliaHubError JuliaHub._parse_tz("")
     @test_throws JuliaHub.JuliaHubError JuliaHub._parse_tz("bad-string")
+    let err = @test_throws JuliaHub.JuliaHubError JuliaHub._parse_tz("2022-10-12T05:30:31.123456")
+        @test occursin("2022-10-12T05:30:31.123456", err.value.msg)
+    end
 end
 
 @testset "_get_json_convert" begin
