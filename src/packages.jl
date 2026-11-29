@@ -369,14 +369,12 @@ function Experimental.sync_registries(
     payload = isempty(names) ? nothing : JSON.json(Dict("registries" => names))
     headers = isnothing(payload) ? nothing : ["Content-Type" => "application/json"]
     r = _restcall(auth, :POST, ("app", "sync", "start"), payload; headers)
-    if r.status != 200
-        _throw_invalidresponse(r; msg="Unable to start a registry sync")
-    end
-    _check_internal_error(r; var="app/sync/start")
     msg = "Unable to start a registry sync"
-    success = _get_json(r.json, "success", Bool; msg)
+    json = _sync_response_dict(r, msg)
+    _check_internal_error(r; var="app/sync/start")
+    success = _get_json(json, "success", Bool; msg)
     if !success
-        message = _get_json_or(r.json, "message", String, "Could not start package sync"; msg)
+        message = _get_json_or(json, "message", String, "Could not start package sync"; msg)
         if isempty(message)
             message = "Could not start package sync"
         end
@@ -403,8 +401,7 @@ The response shape depends on the JuliaHub version. See
 [`JuliaHub.Experimental.RegistrySyncInfo`](@ref) for which fields are present. A 200
 response with `success` set to `false` throws a [`JuliaHubError`](@ref). A 403 throws a
 [`PermissionError`](@ref); see [`JuliaHub.Experimental.sync_registries`](@ref) for which
-permission that
-requires.
+permission that requires.
 
 See the [registry sync API](https://help.juliahub.com/juliahub/stable/registering/sync_api.html).
 
@@ -422,22 +419,96 @@ $(Experimental._DOCS_EXPERIMENTAL_API)
 """
 function Experimental.registry_sync_status(auth::Authentication)
     r = _restcall(auth, :GET, ("app", "sync", "status"), nothing)
-    if r.status != 200
-        _throw_invalidresponse(r; msg="Unable to read registry sync status")
-    end
-    _check_internal_error(r; var="app/sync/status")
     msg = "Unable to read registry sync status"
-    success = _get_json(r.json, "success", Bool; msg)
+    json = _sync_response_dict(r, msg)
+    _check_internal_error(r; var="app/sync/status")
+    success = _get_json(json, "success", Bool; msg)
     if !success
-        message = _get_json_or(r.json, "message", String, ""; msg)
+        message = _get_json_or(json, "message", String, ""; msg)
         throw(JuliaHubError(isempty(message) ? msg : message))
     end
-    return _parse_registry_sync_status(r.json)
+    return _parse_registry_sync_status(json)
+end
+
+# A 200 body that is not a JSON object becomes a JuliaHubError, including invalid JSON.
+function _sync_response_dict(r::_RESTResponse, msg::AbstractString)
+    if r.status != 200
+        _throw_invalidresponse(r; msg)
+    end
+    json, _ = _parse_response_json(r, AbstractDict)
+    return json
 end
 
 # JuliaHub 26.4 and earlier omit auto_sync and default_sync_interval_sec.
 _registry_sync_is_legacy(status::Experimental.RegistrySyncStatus) =
     isnothing(status.auto_sync) && isnothing(status.default_sync_interval_sec)
+
+# Finish times that must not be reported as the queued request's success, plus whether a
+# later basic_sync_time_start has been seen and which finish was current then.
+struct _RegistrySyncWait
+    ignored_finish::Union{Nothing, TimeZones.ZonedDateTime}
+    saw_new_start::Bool
+    baseline::Union{Nothing, TimeZones.ZonedDateTime}
+end
+
+# A finish counts only when it moves forward. An equal or older timestamp is a previous
+# cycle, including one whose completion was written after the next cycle had started.
+function _finish_advanced(finish, previous)
+    finish isa TimeZones.ZonedDateTime || return false
+    previous isa TimeZones.ZonedDateTime || return true
+    return finish > previous
+end
+
+function _later_finish(a, b)
+    return _finish_advanced(a, b) ? a : b
+end
+
+function _registry_sync_wait_step(
+    before::Experimental.RegistrySyncStatus,
+    last::Experimental.RegistrySyncStatus,
+    state::_RegistrySyncWait,
+)
+    start0 = before.basic_sync_time_start
+    start = last.basic_sync_time_start
+    finish = last.basic_sync_time_finish
+    running = last.basic_sync_running
+    ignored = state.ignored_finish
+    # Servers that omit basic_sync_time_start cannot tell cycles apart. Skip one
+    # completion when a cycle was already running, then accept the next.
+    if isnothing(start0) && isnothing(start)
+        if running || !_finish_advanced(finish, ignored)
+            return false, state
+        elseif before.basic_sync_running && ignored == before.basic_sync_time_finish
+            return false, _RegistrySyncWait(finish, false, finish)
+        else
+            return true, state
+        end
+    end
+    if start == start0
+        if state.saw_new_start
+            return false, state
+        elseif !running && _finish_advanced(finish, ignored)
+            return false, _RegistrySyncWait(finish, false, finish)
+        else
+            return false, state
+        end
+    end
+    # A different start time is a cycle that began after `before` was read.
+    # While it is running, the finish field still belongs to the previous cycle.
+    if !state.saw_new_start
+        baseline = _later_finish(ignored, finish)
+        seen = _RegistrySyncWait(ignored, true, baseline)
+        if !running && _finish_advanced(finish, ignored)
+            return true, seen
+        else
+            return false, seen
+        end
+    elseif !running && _finish_advanced(finish, state.baseline)
+        return true, state
+    else
+        return false, state
+    end
+end
 
 """
     JuliaHub.Experimental.wait_registry_sync(
@@ -447,14 +518,15 @@ _registry_sync_is_legacy(status::Experimental.RegistrySyncStatus) =
         [maxtime::Real = 900]
     ) -> Experimental.RegistrySyncStatus
 
-Wait until the package-sync cycle that follows a [`sync_registries`](@ref) call has
-finished.
+Wait until the package-sync cycle that follows a [`JuliaHub.Experimental.sync_registries`](@ref)
+call has finished.
 
-`before` must be the [`registry_sync_status`](@ref) value read before that call. The
-wait returns the first status in which package sync is not running and
-`basic_sync_time_finish` has moved, except that a cycle already running in `before` does
-not count: that cycle can update `basic_sync_time_finish` before the queued request
-starts. A new cycle has a different `basic_sync_time_start`.
+`before` must be the [`JuliaHub.Experimental.registry_sync_status`](@ref) value read
+before that call. The queued request starts a new package-sync cycle, which has a new
+`basic_sync_time_start`. The wait returns when that cycle is not running and
+`basic_sync_time_finish` has moved past the finish time of the cycle recorded in
+`before`. A finish time that moves while the start time stays the same is the previous
+cycle, including one that was already running, and does not count.
 
 Returning means the cycle finished successfully. It does not mean a version held back
 by `hold_reason` is installable yet.
@@ -486,8 +558,12 @@ function Experimental.wait_registry_sync(
     interval::Real=5,
     maxtime::Real=900,
 )
-    interval < 0 && throw(ArgumentError("interval must be non-negative"))
-    maxtime <= 0 && throw(ArgumentError("maxtime must be positive"))
+    if !(isfinite(interval) && interval >= 0)
+        throw(ArgumentError("interval must be a finite number greater than or equal to zero"))
+    end
+    if !(isfinite(maxtime) && maxtime > 0)
+        throw(ArgumentError("maxtime must be a finite number greater than zero"))
+    end
     if before.sync_request_queued && _registry_sync_is_legacy(before)
         throw(
             InvalidRequestError(
@@ -496,28 +572,16 @@ function Experimental.wait_registry_sync(
             ),
         )
     end
-    # A cycle already running at `before` may finish before the request queued by
-    # sync_registries starts. Its basic_sync_time_start does not change. Ignore that
-    # completion, then accept the next one.
-    start0 = before.basic_sync_time_start
-    finish0 = before.basic_sync_time_finish
-    running0 = before.basic_sync_running
+    state = _RegistrySyncWait(before.basic_sync_time_finish, false, before.basic_sync_time_finish)
     deadline = time() + Float64(maxtime)
     last = before
     while true
         last = Experimental.registry_sync_status(auth)
-        finish = last.basic_sync_time_finish
-        completed = !last.basic_sync_running && !isnothing(finish) && finish != finish0
-        new_cycle = last.basic_sync_time_start != start0
-        if completed && (!running0 || new_cycle)
-            return last
-        end
-        if completed && running0 && !new_cycle
-            finish0 = finish
-            running0 = false
-        end
-        time() >= deadline && break
-        sleep(min(Float64(interval), deadline - time()))
+        done, state = _registry_sync_wait_step(before, last, state)
+        done && return last
+        remaining = deadline - time()
+        remaining <= 0 && break
+        sleep(min(Float64(interval), remaining))
     end
     text = sprint(show, MIME"text/plain"(), last)
     throw(
