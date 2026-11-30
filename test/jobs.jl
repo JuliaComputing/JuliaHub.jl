@@ -671,6 +671,40 @@ end
     end
 end
 
+@testset "JuliaHub.Job show" begin
+    job_with_inputs(inputs_json) = JuliaHub.Job(
+        Dict{String, Any}(
+            "jobname" => "jr-ezd28tn91e",
+            "outputs" => "",
+            "status" => "Running",
+            "inputs" => JSON.json(inputs_json),
+            "submittimestamp" => "2025-11-26T07:49:46.241284+00:00",
+            "starttimestamp" => "2025-11-26T07:50:40.837371+00:00",
+            "endtimestamp" => nothing,
+        ),
+    )
+    let j = job_with_inputs(Dict("memory" => "8GB", "cpu (threads)" => 4, "workers" => 2))
+        s = sprint(show, MIME("text/plain"), j)
+        @test occursin("  - memory: 8GB/vCPU", s)
+        @test occursin("  - cpu (threads): 4", s)
+        @test occursin("  - workers: 2", s)
+    end
+    let j = job_with_inputs(Dict("memory" => "8GB/vCPU"))
+        s = sprint(show, MIME("text/plain"), j)
+        @test occursin("  - memory: 8GB/vCPU", s)
+        @test !occursin("8GB/vCPU/vCPU", s)
+    end
+    let j = job_with_inputs(Dict("memory" => nothing))
+        s = sprint(show, MIME("text/plain"), j)
+        @test occursin("  - memory: nothing", s)
+        @test !occursin("/vCPU", s)
+    end
+    let j = job_with_inputs(Dict("memory" => ""))
+        s = sprint(show, MIME("text/plain"), j)
+        @test !occursin("/vCPU", s)
+    end
+end
+
 @testset "JuliaHub.job_usage" begin
     empty!(MOCK_JULIAHUB_STATE)
     Mocking.apply(mocking_patch) do

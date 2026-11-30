@@ -344,6 +344,10 @@ function Base.show(io::IO, ::MIME"text/plain", job::Job)
         print(io, '\n', " inputs: ")
         for (k, v) in job.env
             print(io, '\n', "  - ", k, ": ", v)
+            if k == "memory" && !isnothing(v) && !isempty(string(v)) &&
+                !endswith(string(v), "/vCPU")
+                print(io, "/vCPU")
+            end
         end
     end
     if !isempty(job.results)
