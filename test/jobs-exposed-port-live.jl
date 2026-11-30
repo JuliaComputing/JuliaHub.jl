@@ -6,9 +6,12 @@ function wait_exposed_job_502(job::JuliaHub.Job; maxtime::Real=300)
     start_time = time()
     r = test_request()
     while r.status in (401, 404, 502)
-        @debug "Waiting for HTTP on job $(job.id) to start up (status=$(r.status))" time() - start_time maxtime
+        @debug "Waiting for HTTP on job $(job.id) to start up (status=$(r.status))" time() -
+            start_time maxtime
         time() > start_time + maxtime &&
-            error("HTTP server on job $(job.id) didn't start in $(maxtime)s (last status: $(r.status))")
+            error(
+                "HTTP server on job $(job.id) didn't start in $(maxtime)s (last status: $(r.status))",
+            )
         sleep(5)
         r = test_request()
     end

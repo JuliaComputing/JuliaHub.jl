@@ -466,7 +466,7 @@ function wait_job(
             remaining = (start_time + maxtime) - time()
             remaining <= 0 && throw(
                 JuliaHubError(
-                    "Job $(j.id) did not finish within $(maxtime)s (current status: $(j.status))",
+                    "Job $(j.id) did not finish within $(maxtime)s (current status: $(j.status))"
                 ),
             )
             sleep(min(interval, remaining))
