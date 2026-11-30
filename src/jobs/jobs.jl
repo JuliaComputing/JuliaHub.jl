@@ -428,27 +428,49 @@ const _JOB_WAIT_DEFAULT_INTERVAL = 30
 
 """
     wait_job(
-        job::AbstractString;
-        interval::Integer = $(_JOB_WAIT_DEFAULT_INTERVAL), [auth::Authentication]
+        job::JobReference;
+        interval::Integer = $(_JOB_WAIT_DEFAULT_INTERVAL),
+        maxtime::Union{Real, Nothing} = nothing,
+        [auth::Authentication]
     ) -> Job
 
 Blocks until remote job referred to by the [job reference `job`](@ref JobReference) has completed,
-by polling it with every `interval` seconds. Returns an updated [`Job`](@ref) object.
+by polling it every `interval` seconds. Returns an updated [`Job`](@ref) object.
+
+If `maxtime` is provided, throws a [`JuliaHubError`](@ref) if the job does not reach a
+terminal state within `maxtime` seconds.
 """
 function wait_job end
 
 wait_job(
     jobid::AbstractString;
     interval::Integer=_JOB_WAIT_DEFAULT_INTERVAL,
+    maxtime::Union{Real, Nothing}=nothing,
     auth::Authentication=__auth__(),
-) = wait_job(job(jobid; auth); interval, auth)
+) = wait_job(job(jobid; auth); interval, maxtime, auth)
 
 function wait_job(
-    j::Job; interval::Integer=_JOB_WAIT_DEFAULT_INTERVAL, auth::Authentication=__auth__()
+    j::Job;
+    interval::Integer=_JOB_WAIT_DEFAULT_INTERVAL,
+    maxtime::Union{Real, Nothing}=nothing,
+    auth::Authentication=__auth__(),
 )
+    !isnothing(maxtime) && maxtime < 0 &&
+        throw(DomainError(maxtime, "maxtime parameter must be non-negative"))
+    start_time = time()
     j = job(j; auth=auth)
     while !isdone(j)
-        sleep(interval)
+        if isnothing(maxtime)
+            sleep(interval)
+        else
+            remaining = (start_time + maxtime) - time()
+            remaining <= 0 && throw(
+                JuliaHubError(
+                    "Job $(j.id) did not finish within $(maxtime)s (current status: $(j.status))",
+                ),
+            )
+            sleep(min(interval, remaining))
+        end
         j = JuliaHub.job(j; auth=auth)
     end
     return j

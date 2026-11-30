@@ -5,39 +5,52 @@ function wait_exposed_job_502(job::JuliaHub.Job; maxtime::Real=300)
     # maxtime: it can definitely take at least 3 minutes for a job to start
     start_time = time()
     r = test_request()
-    while r.status == 502
-        @debug "Waiting for HTTP on job $(job.id) to start up (502-check)" time() - start_time maxtime
+    while r.status in (401, 404, 502)
+        @debug "Waiting for HTTP on job $(job.id) to start up (status=$(r.status))" time() - start_time maxtime
         time() > start_time + maxtime &&
-            error("HTTP server on job $(job.id) didn't start in $(maxtime)s")
+            error("HTTP server on job $(job.id) didn't start in $(maxtime)s (last status: $(r.status))")
         sleep(5)
         r = test_request()
     end
     return r
 end
 
+function _parse_exposed_job_response(r, job::JuliaHub.Job)
+    @test r.status == 200
+    if r.status != 200
+        body_str = String(r.body)
+        first_line = isempty(body_str) ? "<empty body>" : first(split(body_str, '\n'))
+        @error "Unexpected HTTP response from exposed job $(job.id)" status = r.status first_line
+        return nothing
+    end
+    return JSON.parse(String(r.body))
+end
+
 function test_job_with_exposed_port(job::JuliaHub.Job; check_input::Bool=false, port::Integer)
     job = wait_submission(job)
     let r = wait_exposed_job_502(job)
-        @test r.status == 200
-        json = JSON.parse(String(r.body))
-        @test json isa AbstractDict
-        @test get(json, "success", nothing) === true
-        @test get(json, "port", nothing) == port
-        @test get(json, "nrequests", nothing) == 1
-        if check_input
-            @test get(json, "input", nothing) == "foobar"
-        else
-            @test get(json, "input", nothing) === nothing
+        json = _parse_exposed_job_response(r, job)
+        if !isnothing(json)
+            @test json isa AbstractDict
+            @test get(json, "success", nothing) === true
+            @test get(json, "port", nothing) == port
+            @test get(json, "nrequests", nothing) == 1
+            if check_input
+                @test get(json, "input", nothing) == "foobar"
+            else
+                @test get(json, "input", nothing) === nothing
+            end
         end
     end
     # For good measure, let's make another request, and make sure that NREQUESTS
     # gets incremented correctly.
     let r = JuliaHub.request(job, "GET", "/"; auth, status_exception=false)
-        @test r.status == 200
-        json = JSON.parse(String(r.body))
-        @test json isa AbstractDict
-        @test get(json, "success", nothing) === true
-        @test get(json, "nrequests", nothing) == 2
+        json = _parse_exposed_job_response(r, job)
+        if !isnothing(json)
+            @test json isa AbstractDict
+            @test get(json, "success", nothing) === true
+            @test get(json, "nrequests", nothing) == 2
+        end
     end
 end
 

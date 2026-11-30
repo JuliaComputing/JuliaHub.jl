@@ -22,7 +22,7 @@
             JuliaHub.appbundle(job1_dir, "script.jl"; image=windows_batch_image);
             auth, alias="windows-batch",
         )
-        job = JuliaHub.wait_job(job)
+        job = JuliaHub.wait_job(job; maxtime=1800)
         @test job.status == "Completed"
         @test job.alias == full_alias
         @test !isempty(job.results)

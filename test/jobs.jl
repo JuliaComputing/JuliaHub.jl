@@ -1103,3 +1103,33 @@ end
         end
     end
 end
+
+@testset "JuliaHub.wait_job" begin
+    empty!(MOCK_JULIAHUB_STATE)
+    Mocking.apply(mocking_patch) do
+        # Already completed job returns immediately, even with maxtime
+        j = JuliaHub.wait_job("jr-eezd3arpcj")
+        @test j.status == "Completed"
+        j2 = JuliaHub.wait_job(j; maxtime=0)
+        @test j2.status == "Completed"
+
+        # Negative maxtime throws DomainError
+        @test_throws DomainError JuliaHub.wait_job(j; maxtime=-1)
+        @test_throws DomainError JuliaHub.wait_job("jr-eezd3arpcj"; maxtime=-0.5)
+
+        # Stuck job times out with JuliaHubError when maxtime is exceeded
+        MOCK_JULIAHUB_STATE[:jobs] = Dict(
+            "jr-eezd3arpcj" => Dict{String, Any}(
+                "status" => "Submitted",
+                "endtimestamp" => nothing,
+            ),
+        )
+        @test_throws JuliaHub.JuliaHubError JuliaHub.wait_job(
+            "jr-eezd3arpcj"; interval=30, maxtime=0.05
+        )
+        stuck_job = JuliaHub.job("jr-eezd3arpcj")
+        @test_throws JuliaHub.JuliaHubError JuliaHub.wait_job(
+            stuck_job; interval=30, maxtime=0
+        )
+    end
+end
