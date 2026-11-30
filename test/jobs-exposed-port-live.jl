@@ -10,7 +10,7 @@ function wait_exposed_job_502(job::JuliaHub.Job; maxtime::Real=300)
             start_time maxtime
         time() > start_time + maxtime &&
             error(
-                "HTTP server on job $(job.id) didn't start in $(maxtime)s (last status: $(r.status))",
+                "HTTP server on job $(job.id) didn't start in $(maxtime)s (last status: $(r.status))"
             )
         sleep(5)
         r = test_request()
