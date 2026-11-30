@@ -475,8 +475,7 @@ const _VALID_TZ_DATEFORMATS = [
 # extra digit is zero, so a job-file style timestamp such as
 # `2023-03-15T07:56:49.953077+00:00` fails. Keep the first three digits. Truncating,
 # rather than rounding, leaves two timestamps in the same order at millisecond resolution.
-const _SUBMILLISECOND_FRACTION =
-    r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3})[0-9]+(.*)$"
+const _SUBMILLISECOND_FRACTION = r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3})[0-9]+(.*)$"
 function _drop_submillisecond(timestamp_str::AbstractString)
     m = match(_SUBMILLISECOND_FRACTION, timestamp_str)
     return m === nothing ? timestamp_str : string(m.captures[1], m.captures[2])
