@@ -186,7 +186,7 @@ function mock_project_deployment_specs(project_uuid)
     #! format: on
 end
 
-function _restcall_mocked(method, url, headers, payload; query)
+function _restcall_mocked(method, url, headers, payload; query, readtimeout=nothing)
     GET_JOB_REGEX = r"api/rest/jobs/([a-z0-9-]+)"
     PROJECT_DEPLOYMENTSPEC_REGEX = r"api/v1/jobs/project/([0-9a-f-]+)/deploymentspec$"
     PROJECT_DEPLOYMENTSPEC_SUBMIT_REGEX = r"api/v1/jobs/project/([0-9a-f-]+)/deploymentspec/([0-9]+)/submit$"
@@ -224,7 +224,8 @@ function _restcall_mocked(method, url, headers, payload; query)
     function mock_job(i)
         jobs_overrides = get(MOCK_JULIAHUB_STATE, :jobs, Dict{String, Any}())
         jobname = job_names[i]
-        merge(
+        override = get(jobs_overrides, jobname, Dict{String, Any}())
+        job = merge(
             Dict{String, Any}(
                 "id" => 8147 + i,
                 "jobname" => jobname,
@@ -236,8 +237,16 @@ function _restcall_mocked(method, url, headers, payload; query)
                 "outputs" => "{}",
                 "files" => MOCK_JULIAHUB_DEFAULT_JOB_FILES,
             ),
-            get(jobs_overrides, jobname, Dict{String, Any}()),
+            override,
         )
+        # A vector of statuses, consumed one per fetch, lets a test show that a
+        # completion arriving after maxtime is not observed.
+        sequence = get(job, "status_sequence", nothing)
+        if sequence isa AbstractVector && !isempty(sequence)
+            job["status"] = popfirst!(sequence)
+        end
+        delete!(job, "status_sequence")
+        return job
     end
     # "Check" authentication
     if get(MOCK_JULIAHUB_STATE, :invalid_authentication, false)

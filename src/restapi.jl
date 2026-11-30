@@ -124,13 +124,15 @@ const _RESTCALL_DEBUG = Base.RefValue(false)
 
 function _restcall(
     auth::Authentication, method::Symbol, url::NTuple{N, AbstractString}, payload;
-    query=nothing, headers=nothing, hasura=false,
+    query=nothing, headers=nothing, hasura=false, readtimeout::Union{Real, Nothing}=nothing,
 ) where {N}
     url = JuliaHub._url(auth, url...)
     _RESTCALL_DEBUG[] && @debug "$(method) $(url)" headers payload query
     fullheaders = JuliaHub._authheaders(auth; hasura)
     isnothing(headers) || append!(fullheaders, headers)
-    return Mocking.@mock _rest_request_mockable(method, url, fullheaders, payload; query)
+    return Mocking.@mock _rest_request_mockable(
+        method, url, fullheaders, payload; query, readtimeout
+    )
 end
 
 function _restcall(auth::Authentication, method::Symbol, url::AbstractString...; kwargs...)
@@ -143,12 +145,19 @@ end
 _rest_request_mockable(args...; kwargs...) = _rest_request_http(args...; kwargs...)
 # `query` must be `nothing`, a string, a dictionary, or a vector of pairs. NamedTuples
 # are accepted by HTTP.jl 1.x but not 2.x, so callers should not use them.
-function _rest_request_http(method::Symbol, url::AbstractString, headers, payload; query=nothing)
+function _rest_request_http(
+    method::Symbol, url::AbstractString, headers, payload;
+    query=nothing, readtimeout::Union{Real, Nothing}=nothing,
+)
     # HTTP.jl passes HTTP.nobody == UInt[] when it populates the `body` argument
     # with a default value, so we also do that here.
     body = isnothing(payload) ? UInt8[] : payload
+    request_options = (; status_exception=false, query)
+    if readtimeout isa Real && readtimeout > 0
+        request_options = merge(request_options, (; readtimeout))
+    end
     response::HTTP.Response = @_httpcatch HTTP.request(
-        string(method), url, headers, body; status_exception=false, query
+        string(method), url, headers, body; request_options...
     ) msg = "HTTP connection to JuliaHub failed ($(typeof(e)))"
     return _RESTResponse(response)
 end

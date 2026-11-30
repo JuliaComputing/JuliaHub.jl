@@ -26,7 +26,12 @@ function _parse_exposed_job_response(r, job::JuliaHub.Job)
         @error "Unexpected HTTP response from exposed job $(job.id)" status = r.status first_line
         return nothing
     end
-    return JSON.parse(String(r.body))
+    json = JSON.parse(String(r.body))
+    # HTTP 200 with a JSON null is not a successful payload. Returning `nothing`
+    # would skip the caller's response checks, the same as an HTTP error.
+    isnothing(json) &&
+        error("Exposed job $(job.id) returned JSON null")
+    return json
 end
 
 function test_job_with_exposed_port(job::JuliaHub.Job; check_input::Bool=false, port::Integer)
