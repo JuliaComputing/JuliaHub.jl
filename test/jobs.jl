@@ -1117,31 +1117,62 @@ end
         @test_throws DomainError JuliaHub.wait_job(j; maxtime=-1)
         @test_throws DomainError JuliaHub.wait_job("jr-eezd3arpcj"; maxtime=-0.5)
 
-        # Stuck job times out with JuliaHubError when maxtime is exceeded.
-        # The final status is a completion that must not be fetched after the limit:
-        # observing it would report success for a job that finished too late.
-        late_completion = ["Submitted", "Submitted", "Completed"]
-        MOCK_JULIAHUB_STATE[:jobs] = Dict(
-            "jr-eezd3arpcj" => Dict{String, Any}(
-                "status" => "Submitted",
-                "endtimestamp" => nothing,
-                "status_sequence" => late_completion,
-            ),
-        )
+        # Already completed job is returned for the job ID overload too, even though
+        # its lookup ends after a zero limit.
+        @test JuliaHub.wait_job("jr-eezd3arpcj"; maxtime=0).status == "Completed"
+
+        function mock_job_fetches(; statuses, delays=Float64[])
+            MOCK_JULIAHUB_STATE[:jobs] = Dict(
+                "jr-eezd3arpcj" => Dict{String, Any}(
+                    "status" => "Submitted",
+                    "endtimestamp" => nothing,
+                    "status_sequence" => statuses,
+                    "fetch_delays" => delays,
+                ),
+            )
+            return statuses
+        end
+
+        # A job that finishes within maxtime is returned.
+        mock_job_fetches(; statuses=["Submitted", "Completed"])
+        @test JuliaHub.wait_job("jr-eezd3arpcj"; interval=1, maxtime=10).status == "Completed"
+
+        # Stuck job times out with JuliaHubError when maxtime is exceeded. The limit ends
+        # during the first sleep, so the completion that a further poll would return is
+        # never requested.
+        statuses = mock_job_fetches(; statuses=["Submitted", "Completed"])
         err = @test_throws JuliaHub.JuliaHubError JuliaHub.wait_job(
             "jr-eezd3arpcj"; interval=30, maxtime=0.05
         )
-        @test occursin("did not finish within 0.05s", err.value.msg)
-        @test occursin("Submitted", err.value.msg)
-        @test "Completed" in late_completion
-        still_running = ["Submitted"]
-        MOCK_JULIAHUB_STATE[:jobs]["jr-eezd3arpcj"]["status_sequence"] = still_running
+        @test err.value.msg ==
+            "Job jr-eezd3arpcj did not finish within 0.05s (current status: Submitted)"
+        @test statuses == ["Completed"]
+
+        # A completion whose status request starts within maxtime but returns after
+        # it is a timeout, reporting the last status observed within the limit.
+        mock_job_fetches(; statuses=["Submitted", "Completed"], delays=[0, 1.5])
+        err = @test_throws JuliaHub.JuliaHubError JuliaHub.wait_job(
+            "jr-eezd3arpcj"; interval=1, maxtime=1.5
+        )
+        @test err.value.msg ==
+            "Job jr-eezd3arpcj did not finish within 1.5s (current status: Submitted)"
+
+        # The initial lookup of the job ID overload counts toward maxtime.
+        statuses = mock_job_fetches(; statuses=["Submitted", "Completed"], delays=[1])
+        err = @test_throws JuliaHub.JuliaHubError JuliaHub.wait_job(
+            "jr-eezd3arpcj"; interval=30, maxtime=0.5
+        )
+        @test occursin("did not finish within 0.5s", err.value.msg)
+        @test statuses == ["Completed"]
+
+        # A Job object that is not finished times out at once with maxtime=0.
+        mock_job_fetches(; statuses=["Submitted", "Submitted"])
         stuck_job = JuliaHub.job("jr-eezd3arpcj")
         @test stuck_job.status == "Submitted"
         err = @test_throws JuliaHub.JuliaHubError JuliaHub.wait_job(
             stuck_job; interval=30, maxtime=0
         )
-        @test occursin("did not finish within 0s", err.value.msg)
-        @test occursin("current status: Submitted", err.value.msg)
+        @test err.value.msg ==
+            "Job jr-eezd3arpcj did not finish within 0s (current status: Submitted)"
     end
 end

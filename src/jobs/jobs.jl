@@ -407,13 +407,8 @@ $(_DOCS_nondynamic_job_object_warning)
 """
 function job end
 
-function job(
-    id::AbstractString;
-    throw::Bool=true,
-    auth::Authentication=__auth__(),
-    readtimeout::Union{Real, Nothing}=nothing,
-)
-    r = _restcall(auth, :GET, "api", "rest", "jobs", id; hasura=true, readtimeout)
+function job(id::AbstractString; throw::Bool=true, auth::Authentication=__auth__())
+    r = _restcall(auth, :GET, "api", "rest", "jobs", id; hasura=true)
     r.status == 200 || _throw_invalidresponse(r)
     job, json = _parse_response_json(r, AbstractDict)
     details = get(job, "details") do
@@ -443,91 +438,14 @@ Blocks until remote job referred to by the [job reference `job`](@ref JobReferen
 by polling it every `interval` seconds. Returns an updated [`Job`](@ref) object.
 
 If `maxtime` is provided, throws a [`JuliaHubError`](@ref) if the job is not observed in a
-terminal state within `maxtime` seconds. The initial lookup counts toward that limit. A status
-request starts only while time remains, and its read timeout is the time remaining, so a job
-that finishes after the limit is not reported as success.
+terminal state within `maxtime` seconds of the call. A status received after that limit is
+reported as a timeout, except that a job that is already finished when first looked up is
+returned (e.g. with `maxtime = 0`). A status request that is in flight when the limit passes
+is not interrupted, so the call can return later than `maxtime`.
 """
 function wait_job end
 
-function _reject_negative_maxtime(maxtime::Union{Real, Nothing})
-    !isnothing(maxtime) && maxtime < 0 &&
-        throw(DomainError(maxtime, "maxtime parameter must be non-negative"))
-    return nothing
-end
-
-function _job_wait_timeout(id::AbstractString, status, maxtime)
-    throw(JuliaHubError(
-        "Job $(id) did not finish within $(maxtime)s (current status: $(status))"
-    ))
-end
-
-_job_wait_timeout(j::Job, maxtime) = _job_wait_timeout(j.id, j.status, maxtime)
-
-# Time left for a status request that must end at `deadline`, or `nothing` when there
-# is no limit. A non-positive remainder means the request must not start.
-function _job_wait_read_timeout(deadline::Union{Real, Nothing})
-    isnothing(deadline) && return nothing
-    remaining = deadline - time()
-    return remaining > 0 ? remaining : nothing
-end
-
-function _throw_if_wait_expired(err, id::AbstractString, status, maxtime, deadline)
-    if !isnothing(deadline) && err isa JuliaHubConnectionError
-        _job_wait_timeout(id, status, maxtime)
-    end
-    rethrow()
-end
-
-function _reject_late_job(j::Job, deadline, maxtime; accept_done::Bool)
-    isnothing(deadline) && return j
-    time() > deadline || return j
-    accept_done && isdone(j) && return j
-    _job_wait_timeout(j, maxtime)
-end
-
-function _fetch_job(j::Job, deadline, maxtime, auth::Authentication; accept_done::Bool)
-    readtimeout = _job_wait_read_timeout(deadline)
-    updated = try
-        job(j; auth, readtimeout)
-    catch err
-        _throw_if_wait_expired(err, j.id, j.status, maxtime, deadline)
-    end
-    return _reject_late_job(updated, deadline, maxtime; accept_done)
-end
-
-function _fetch_job_id(jobid::AbstractString, deadline, maxtime, auth::Authentication)
-    readtimeout = _job_wait_read_timeout(deadline)
-    updated = try
-        job(jobid; auth, readtimeout)
-    catch err
-        _throw_if_wait_expired(err, jobid, "unknown", maxtime, deadline)
-    end
-    return _reject_late_job(updated, deadline, maxtime; accept_done=true)
-end
-
-function _poll_job(j::Job; interval::Integer, deadline, maxtime, auth::Authentication)
-    while !isdone(j)
-        if isnothing(deadline)
-            sleep(interval)
-            j = job(j; auth)
-            continue
-        end
-        remaining = deadline - time()
-        remaining <= 0 && _job_wait_timeout(j, maxtime)
-        if remaining <= interval
-            # One last look inside the budget. Do not poll again after it ends.
-            j = _fetch_job(j, deadline, maxtime, auth; accept_done=false)
-            isdone(j) && return j
-            leftover = deadline - time()
-            leftover > 0 && sleep(leftover)
-            _job_wait_timeout(j, maxtime)
-        end
-        sleep(interval)
-        time() >= deadline && _job_wait_timeout(j, maxtime)
-        j = _fetch_job(j, deadline, maxtime, auth; accept_done=false)
-    end
-    return j
-end
+wait_job(j::Job; kwargs...) = wait_job(j.id; kwargs...)
 
 function wait_job(
     jobid::AbstractString;
@@ -535,22 +453,30 @@ function wait_job(
     maxtime::Union{Real, Nothing}=nothing,
     auth::Authentication=__auth__(),
 )
-    _reject_negative_maxtime(maxtime)
-    deadline = isnothing(maxtime) ? nothing : time() + maxtime
-    j = _fetch_job_id(jobid, deadline, maxtime, auth)
-    return _poll_job(j; interval, deadline, maxtime, auth)
-end
-
-function wait_job(
-    j::Job;
-    interval::Integer=_JOB_WAIT_DEFAULT_INTERVAL,
-    maxtime::Union{Real, Nothing}=nothing,
-    auth::Authentication=__auth__(),
-)
-    _reject_negative_maxtime(maxtime)
-    deadline = isnothing(maxtime) ? nothing : time() + maxtime
-    j = _fetch_job(j, deadline, maxtime, auth; accept_done=true)
-    return _poll_job(j; interval, deadline, maxtime, auth)
+    !isnothing(maxtime) && maxtime < 0 &&
+        throw(DomainError(maxtime, "maxtime parameter must be non-negative"))
+    # Monotonic clock, so that wall clock adjustments do not move the deadline.
+    start_ns = time_ns()
+    remaining() = isnothing(maxtime) ? Inf : maxtime - (time_ns() - start_ns) / 1e9
+    timeout(j) = throw(
+        JuliaHubError(
+            "Job $(j.id) did not finish within $(maxtime)s (current status: $(j.status))"
+        ),
+    )
+    j = job(jobid; auth)
+    while !isdone(j)
+        left = remaining()
+        left > 0 || timeout(j)
+        sleep(min(interval, left))
+        # Do not start a status request after the limit.
+        remaining() > 0 || timeout(j)
+        latest = job(j; auth)
+        # A status that arrives after the limit, terminal or not, is a timeout. Report the
+        # last status observed within the limit.
+        remaining() > 0 || timeout(j)
+        j = latest
+    end
+    return j
 end
 
 """
