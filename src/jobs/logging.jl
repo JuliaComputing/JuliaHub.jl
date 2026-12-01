@@ -182,7 +182,7 @@ function haslast end
 """
     JuliaHub.job_logs_buffered(
         [f::Base.Callable], job::Union{Job,AbstractString};
-        stream::Bool=true, [offset::Integer],
+        stream::Bool=false, [offset::Integer],
         [auth::Authentication]
     ) -> AbstractJobLogsBuffer
 
@@ -196,7 +196,7 @@ The function accepts the following arguments:
   The first argument is the buffer object itself, and the second argument will be passed a _read-only
   view_ of all the logs that have been loaded into the buffer, including the new ones.
 * `job :: Union{Job,AbstractString}`: either the job name or a [`Job`](@ref) object.
-* `stream :: Bool`: if set to `true`, the buffer object will automatically pull new logs in a
+* `stream :: Bool`: if set to `true` (default: `false`), the buffer object will automatically pull new logs in
   an asynchronous background task. The streaming can be stopped with [`interrupt!`](@ref).
 * `offset :: Integer`: optional non-negative value to specify the starting point of the buffer
 
