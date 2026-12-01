@@ -672,7 +672,7 @@ end
 end
 
 @testset "JuliaHub.Job show" begin
-    job_with_inputs(inputs_json) = JuliaHub.Job(
+    job_with_inputs(inputs_json; kwargs...) = JuliaHub.Job(
         Dict{String, Any}(
             "jobname" => "jr-ezd28tn91e",
             "outputs" => "",
@@ -681,27 +681,36 @@ end
             "submittimestamp" => "2025-11-26T07:49:46.241284+00:00",
             "starttimestamp" => "2025-11-26T07:50:40.837371+00:00",
             "endtimestamp" => nothing,
+            (string(k) => v for (k, v) in kwargs)...,
         ),
     )
-    let j = job_with_inputs(Dict("memory" => "8GB", "cpu (threads)" => 4, "workers" => 2))
+    # The compute inputs that JuliaHub adds report the memory per vCPU, matching the job's
+    # own (per-vCPU) `memory` field.
+    let j = job_with_inputs(
+            Dict("memory" => "8GB", "cpu (threads)" => 4, "workers" => 2);
+            cpu=4, memory=8, workers=2,
+        )
         s = sprint(show, MIME("text/plain"), j)
+        @test occursin("3 nodes × 4 vCPUs, 32 GB", s)
         @test occursin("  - memory: 8GB/vCPU", s)
         @test occursin("  - cpu (threads): 4", s)
         @test occursin("  - workers: 2", s)
     end
-    let j = job_with_inputs(Dict("memory" => "8GB/vCPU"))
-        s = sprint(show, MIME("text/plain"), j)
-        @test occursin("  - memory: 8GB/vCPU", s)
-        @test !occursin("8GB/vCPU/vCPU", s)
+    let j = job_with_inputs(Dict("memory" => "5.33GB"); cpu=3.0, memory=16 / 3)
+        @test occursin("  - memory: 5.33GB/vCPU", sprint(show, MIME("text/plain"), j))
     end
-    let j = job_with_inputs(Dict("memory" => nothing))
+    # A user-set `memory` variable that does not match the job's compute is shown as is.
+    for memory in ("high", "16GB", "8.5GB", "8GB/vCPU", "", nothing)
+        j = job_with_inputs(Dict("memory" => memory); cpu=4, memory=8, workers=2)
         s = sprint(show, MIME("text/plain"), j)
-        @test occursin("  - memory: nothing", s)
-        @test !occursin("/vCPU", s)
+        @test occursin("  - memory: $(memory)\n", s * "\n")
+        @test !occursin("/vCPU/vCPU", s)
+        memory == "8GB/vCPU" || @test !occursin("/vCPU", s)
     end
-    let j = job_with_inputs(Dict("memory" => ""))
-        s = sprint(show, MIME("text/plain"), j)
-        @test !occursin("/vCPU", s)
+    # Without the job's per-vCPU memory, the input cannot be confirmed to be per vCPU.
+    for kwargs in ((;), (; cpu=4, memory=nothing))
+        j = job_with_inputs(Dict("memory" => "8GB"); kwargs...)
+        @test !occursin("/vCPU", sprint(show, MIME("text/plain"), j))
     end
 end
 

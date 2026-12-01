@@ -313,6 +313,21 @@ function _job_resources(j::AbstractDict)
     return ncpu, memory, something(workers, 0) + 1
 end
 
+# The job's inputs mix the user's environment variables with display values that JuliaHub
+# adds for the selected compute, such as `"memory" => "8GB"`, which is per vCPU. A user can
+# also set a `memory` variable, so we only label the input as per vCPU when it matches the
+# per-vCPU memory that the job reports in its `memory` field (see `_job_resources`), up to
+# the precision of the displayed value.
+function _is_memory_per_vcpu_input(job::Job, k::AbstractString, v)
+    (k == "memory" && v isa AbstractString) || return false
+    memory_per_cpu = get(job._json, "memory", nothing)
+    memory_per_cpu isa Real || return false
+    m = match(r"^([0-9]+(?:\.([0-9]+))?)GB$", v)
+    isnothing(m) && return false
+    digits = isnothing(m[2]) ? 0 : length(m[2])
+    return parse(Float64, m[1]) == round(memory_per_cpu; digits)
+end
+
 Base.show(io::IO, job::Job) = print(io, "JuliaHub.job(\"", job.id, "\")")
 
 function Base.show(io::IO, ::MIME"text/plain", job::Job)
@@ -344,10 +359,7 @@ function Base.show(io::IO, ::MIME"text/plain", job::Job)
         print(io, '\n', " inputs: ")
         for (k, v) in job.env
             print(io, '\n', "  - ", k, ": ", v)
-            if k == "memory" && !isnothing(v) && !isempty(string(v)) &&
-                !endswith(string(v), "/vCPU")
-                print(io, "/vCPU")
-            end
+            _is_memory_per_vcpu_input(job, k, v) && print(io, "/vCPU")
         end
     end
     if !isempty(job.results)
