@@ -313,6 +313,13 @@ function _job_resources(j::AbstractDict)
     return ncpu, memory, something(workers, 0) + 1
 end
 
+# The job inputs that JuliaHub adds for the selected compute include the memory *per vCPU*
+# (e.g. `"memory" => "8GB"`), which is easy to misread as the memory of the node. The inputs
+# also contain the user's environment variables, so we only treat a `memory` input as the
+# compute one if it is formatted like it.
+_is_memory_per_vcpu_input(k, v) =
+    k == "memory" && v isa AbstractString && occursin(r"^[0-9]+(\.[0-9]+)?GB$", v)
+
 Base.show(io::IO, job::Job) = print(io, "JuliaHub.job(\"", job.id, "\")")
 
 function Base.show(io::IO, ::MIME"text/plain", job::Job)
@@ -344,6 +351,7 @@ function Base.show(io::IO, ::MIME"text/plain", job::Job)
         print(io, '\n', " inputs: ")
         for (k, v) in job.env
             print(io, '\n', "  - ", k, ": ", v)
+            _is_memory_per_vcpu_input(k, v) && print(io, "/vCPU")
         end
     end
     if !isempty(job.results)

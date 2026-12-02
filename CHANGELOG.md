@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * Large dataset uploads now avoid Rclone's generic multithreaded copy path, which cannot verify uploaded size when `HeadObject` metadata is disabled.
 * `upload_dataset` and `upload_project_dataset` now throw a `JuliaHubError` if finalizing the upload (closing the new dataset version) fails with a non-200 response, or with an internal error reported over a 200 response. Previously the failure was silently ignored, and the upload appeared to succeed even though the new version was never finalized.
 * `upload_project_dataset` now sends the uploaded file's name when finalizing the upload, as `upload_dataset` already did. An inverted condition meant it was only sent when there was no file name.
+* The `inputs` section of a `Job`'s `show` output now labels the `memory` input as per vCPU (e.g. `memory: 8GB/vCPU`), since that is what JuliaHub reports there. ([#122])
 
 ## Version [v0.1.19] - 2026-09-18
 
@@ -271,6 +272,7 @@ Initial package release.
 [#111]: https://github.com/JuliaComputing/JuliaHub.jl/issues/111
 [#112]: https://github.com/JuliaComputing/JuliaHub.jl/issues/112
 [#117]: https://github.com/JuliaComputing/JuliaHub.jl/issues/117
+[#122]: https://github.com/JuliaComputing/JuliaHub.jl/issues/122
 [#124]: https://github.com/JuliaComputing/JuliaHub.jl/issues/124
 [#127]: https://github.com/JuliaComputing/JuliaHub.jl/issues/127
 [#130]: https://github.com/JuliaComputing/JuliaHub.jl/issues/130
