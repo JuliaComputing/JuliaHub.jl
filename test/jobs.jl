@@ -671,6 +671,35 @@ end
     end
 end
 
+@testset "JuliaHub.Job show: memory input is per vCPU" begin
+    job_with_inputs(inputs) = JuliaHub.Job(
+        Dict{String, Any}(
+            "jobname" => "jr-ezd28tn91e",
+            "outputs" => "",
+            "status" => "Running",
+            "inputs" => JSON.json(inputs),
+            "submittimestamp" => nothing,
+            "starttimestamp" => nothing,
+            "endtimestamp" => nothing,
+        ),
+    )
+    show_job(inputs) = sprint(show, MIME("text/plain"), job_with_inputs(inputs))
+    let s = show_job(Dict("memory" => "8GB", "cpu (threads)" => 4, "workers" => 2))
+        @test occursin("  - memory: 8GB/vCPU", s)
+        @test occursin("  - cpu (threads): 4", s)
+        @test occursin("  - workers: 2", s)
+    end
+    @test occursin("  - memory: 5.33GB/vCPU", show_job(Dict("memory" => "5.33GB")))
+    # Values that do not look like the compute input (e.g. user environment variables) are
+    # shown as-is.
+    for v in ("high", "", "8GB/vCPU", "8 GB", nothing, 8)
+        s = show_job(Dict("memory" => v))
+        @test occursin("  - memory: $(something(v, "nothing"))\n", s * "\n")
+        @test !occursin("/vCPU/vCPU", s)
+        v == "8GB/vCPU" || @test !occursin("/vCPU", s)
+    end
+end
+
 @testset "JuliaHub.job_usage" begin
     empty!(MOCK_JULIAHUB_STATE)
     Mocking.apply(mocking_patch) do
