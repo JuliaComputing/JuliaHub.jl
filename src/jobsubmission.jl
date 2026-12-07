@@ -219,7 +219,7 @@ function _openapi_node_name(auth::Authentication, node::NodeSpec)
         end
     end
     length(names) == 1 || throw(
-        InvalidRequestError("Could not uniquely resolve the OpenAPI node name for $(node).")
+        JuliaHubError("Could not uniquely resolve the OpenAPI node name for $(node).")
     )
     return only(names)
 end
@@ -227,15 +227,14 @@ end
 function _openapi_job_form(j::_JobSubmission1, node_name::AbstractString; artifacts=nothing)
     args = JSON.parse(j.args)
     alias = pop!(args, "jobname", nothing)
-    for key in ("jr_uuid", "cpu (threads)", "gpu", "workers", "memory")
-        pop!(args, key, nothing)
-    end
+    # The server derives jr_uuid itself. Other keys are the user's environment.
+    pop!(args, "jr_uuid", nothing)
 
     app_args = isnothing(j.appArgs) ? Dict() : JSON.parse(j.appArgs)
     password = get(app_args, "password", nothing)
     authentication = if isempty(app_args)
         nothing
-    elseif !get(app_args, "authentication", false)
+    elseif !get(app_args, "authentication", true)
         "none"
     elseif get(app_args, "authorization", nothing) == "me"
         "me"
@@ -1572,8 +1571,7 @@ function submit_job(
         projectid, args,
         limit_type, limit_value,
         # if present in WorkloadConfig, we also pass image_sha256 along
-        image_sha256=isnothing(c._image_sha256) ? get(app, :image_sha256, nothing) :
-                     c._image_sha256,
+        image_sha256=c._image_sha256,
     )
     jobname = if auth._api_version >= _OPENAPI_JOBS_VERSION
         artifacts =
