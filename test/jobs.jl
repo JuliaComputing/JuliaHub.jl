@@ -537,6 +537,85 @@ end
     end
 end
 
+@testset "OpenAPI job submission and stop" begin
+    empty!(MOCK_JULIAHUB_STATE)
+    auth = mockauth(URIs.URI("https://juliahub.com"); api_version=v"0.2.0", project_id=nothing)
+    Mocking.apply(mocking_patch) do
+        image_sha = "sha256:" * repeat("a", 64)
+        image = JuliaHub.BatchImage(;
+            product="standard-batch", image="Julia",
+            _cpu_image_key="julia-cpu", _gpu_image_key=nothing,
+            _image_tag="1.11", _image_sha=image_sha,
+            _is_product_default=true, _interactive_product_name="standard-interactive",
+        )
+        script = JuliaHub.script(;
+            code="1", project="name=1", manifest="name=1", artifacts="name=1",
+            sysimage=true, image,
+        )
+        compute = JuliaHub.ComputeConfig(ns_cheapest; nnodes=(2, 3), process_per_node=false)
+        expose = JuliaHub.JobRemoteAccess(
+            8080; mode=JuliaHub.JobAccessMode.Password("test-password"), dns_prefix="test-app"
+        )
+        project = "e1d9d1d4-814c-4f0c-a3c1-5e063cd2b02b"
+        j = JuliaHub.submit_job(
+            script, compute; auth, expose, project, alias="test-job", timelimit=5,
+            env=Dict("MY_ARGUMENT" => "value"),
+        )
+        @test j.id == "jr-xf4tslavut"
+        parts = MOCK_JULIAHUB_STATE[:openapi_submit_parts]
+        text_fields = Dict(k => v.content for (k, v) in parts if isnothing(v.filename))
+        @test text_fields == Dict(
+            "product_name" => "standard-interactive", "node" => "m62",
+            "node_count" => "3", "node_process_per" => "2",
+            "worker_pool_type" => "fixed", "worker_min_required" => "1",
+            "image_name" => "julia-cpu", "image_tag" => "1.11", "image_sha" => image_sha,
+            "interactive_port" => "8080", "interactive_authentication" => "password",
+            "interactive_password" => "test-password", "interactive_dns_prefix" => "test-app",
+            "user_env" => JSON.json(Dict("MY_ARGUMENT" => "value")), "alias" => "test-job",
+            "limit_type" => "time", "limit_value" => "5", "project_id" => project,
+            "sysimage_build" => "true",
+            "sysimage_build_manifest_sha" => JuliaHub._sysimage_manifest_sha(script.environment),
+        )
+        @test parts["file_code_jl"] == (; filename="code.jl", content="1")
+        @test parts["file_project_toml"] == (; filename="Project.toml", content="name=1")
+        @test parts["file_manifest_toml"] == (; filename="Manifest.toml", content="name=1")
+        @test parts["file_artifacts_toml"] == (; filename="Artifacts.toml", content="name=1")
+
+        bundle = JuliaHub.appbundle(joinpath(JOBENVS, "job1"); code="1", sysimage=true)
+        gpu_node = JuliaHub.nodespec(; ncpu=8, ngpu=1, auth)
+        gpu_compute = JuliaHub.ComputeConfig(gpu_node; elastic=true, nnodes=3)
+        @test JuliaHub.submit_job(bundle, gpu_compute; auth, timelimit=JuliaHub.Unlimited()) isa
+            JuliaHub.Job
+        parts = MOCK_JULIAHUB_STATE[:openapi_submit_parts]
+        @test parts["node"].content == "p31"
+        @test parts["worker_pool_type"].content == "elastic"
+        @test parts["limit_type"].content == "unlimited"
+        @test !haskey(parts, "limit_value")
+        @test !haskey(parts, "file_project_toml")
+        upload = JSON.parse(parts["file_appbundle_info"].content)
+        @test upload == Dict(
+            "file_type" => "input", "file_name" => "appbundle.tar",
+            "file_size" => filesize(bundle.environment.tarball_path),
+            "hash" => bytes2hex(open(SHA.sha2_256, bundle.environment.tarball_path)),
+            "hash_alg" => "sha2_256",
+        )
+        @test parts["sysimage_build_manifest_sha"].content == bundle.environment.manifest_sha256
+
+        @test JuliaHub.kill_job(j; auth).status == "Stopped"
+        @test MOCK_JULIAHUB_STATE[:kill_job_request] ==
+            (; method=:DELETE, url="https://juliahub.com/api/v1/jobs/jr-xf4tslavut")
+        @test_throws JuliaHub.InvalidRequestError JuliaHub.kill_job("jr/missing"; auth)
+        @test endswith(MOCK_JULIAHUB_STATE[:kill_job_request].url, "/jr%2Fmissing")
+
+        MOCK_JULIAHUB_STATE[:openapi_submit_response] =
+            Dict("message" => "Invalid compute configuration") |> jsonresponse(400)
+        @test_throws JuliaHub.JuliaHubError JuliaHub.submit_job(JuliaHub.script"1"; auth)
+        MOCK_JULIAHUB_STATE[:openapi_submit_response] = Dict("data" => Dict()) |> jsonresponse(200)
+        @test_throws JuliaHub.JuliaHubError JuliaHub.submit_job(JuliaHub.script"1"; auth)
+    end
+    empty!(MOCK_JULIAHUB_STATE)
+end
+
 @testset "JuliaHub.extend_job" begin
     empty!(MOCK_JULIAHUB_STATE)
     Mocking.apply(mocking_patch) do

@@ -600,7 +600,22 @@ function kill_job end
 
 kill_job(job::Job; auth::Authentication=__auth__()) = kill_job(job.id; auth)
 
+# The jobs endpoints landed in JuliaHub 6.6, which still reports API version
+# 0.0.1, just like earlier releases. 0.2.0 (JuliaHub 6.9) is the first
+# advertised version that unambiguously supports the new routes.
+const _OPENAPI_JOBS_VERSION = v"0.2.0"
+
 function kill_job(jobname::AbstractString; auth::Authentication=__auth__())
+    if auth._api_version >= _OPENAPI_JOBS_VERSION
+        r = _restcall(auth, :DELETE, "api", "v1", "jobs", jobname)
+        r.status == 200 && return job(jobname; auth)
+        r.status == 403 && throw(InvalidRequestError("$(jobname) does not exist"))
+        _throw_invalidresponse(r)
+    end
+    return _kill_job_legacy(auth, jobname)
+end
+
+function _kill_job_legacy(auth::Authentication, jobname::AbstractString)
     r = _restcall(auth, :GET, "juliaruncloud", "kill_job"; query=["jobname" => string(jobname)])
     if r.status == 200
         response, json = _parse_response_json(r, AbstractDict)
