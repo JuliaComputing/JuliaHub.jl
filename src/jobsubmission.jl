@@ -227,8 +227,11 @@ end
 function _openapi_job_form(j::_JobSubmission1, node_name::AbstractString; artifacts=nothing)
     args = JSON.parse(j.args)
     alias = pop!(args, "jobname", nothing)
-    # The server derives jr_uuid itself. Other keys are the user's environment.
-    pop!(args, "jr_uuid", nothing)
+    # The legacy route drops these keys from the user environment server-side (the
+    # server derives jr_uuid and computes the others), so drop them here too.
+    for key in ("jr_uuid", "cpu (threads)", "gpu", "workers", "memory")
+        pop!(args, key, nothing)
+    end
 
     app_args = isnothing(j.appArgs) ? Dict() : JSON.parse(j.appArgs)
     password = get(app_args, "password", nothing)

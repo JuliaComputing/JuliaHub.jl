@@ -559,7 +559,8 @@ end
         project = "e1d9d1d4-814c-4f0c-a3c1-5e063cd2b02b"
         j = JuliaHub.submit_job(
             script, compute; auth, expose, project, alias="test-job", timelimit=5,
-            env=Dict("MY_ARGUMENT" => "value", "workers" => "4"), _image_sha256=image_sha,
+            env=Dict("MY_ARGUMENT" => "value", "workers" => "4", "jr_uuid" => "x"),
+            _image_sha256=image_sha,
         )
         @test j.id == "jr-xf4tslavut"
         parts = MOCK_JULIAHUB_STATE[:openapi_submit_parts]
@@ -571,7 +572,7 @@ end
             "image_name" => "julia-cpu", "image_tag" => "1.11", "image_sha" => image_sha,
             "interactive_port" => "8080", "interactive_authentication" => "password",
             "interactive_password" => "test-password", "interactive_dns_prefix" => "test-app",
-            "user_env" => JSON.json(Dict("MY_ARGUMENT" => "value", "workers" => "4")),
+            "user_env" => JSON.json(Dict("MY_ARGUMENT" => "value")),
             "alias" => "test-job",
             "limit_type" => "time", "limit_value" => "5", "project_id" => project,
             "sysimage_build" => "true",
