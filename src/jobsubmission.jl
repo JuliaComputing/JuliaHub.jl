@@ -180,7 +180,7 @@ _job_params(j::_JobSubmission1) = Dict{String, Any}(
     "est_cost" => "0",
 )
 
-function _submit_job(auth::Authentication, j::_JobSubmission1)
+function _submit_job_legacy(auth::Authentication, j::_JobSubmission1)
     params = _job_params(j)
     @debug """
     Submitting _JobSubmission1 with parameters:
@@ -200,6 +200,126 @@ function _submit_job(auth::Authentication, j::_JobSubmission1)
             throw(JuliaHubError(msg))
         end
         return r_json["jobname"]
+    end
+    _throw_invalidresponse(r)
+end
+
+function _openapi_node_name(auth::Authentication, node::NodeSpec)
+    r = _restcall(auth, :GET, "api", "v1", "config", "compute", "nodes")
+    r.status == 200 || _throw_invalidresponse(r)
+    nodes, _ = _parse_response_json(r, AbstractVector)
+    names = String[]
+    for spec in nodes
+        name = _get_json(spec, "node", String)
+        if startswith(name, node.nodeClass) &&
+            _get_json(spec, "vcpus", Real) == node.vcores &&
+            _get_json(spec, "memory", Real) == node.mem &&
+            (_get_json(spec, "gpu_count", Integer) > 0) == node.hasGPU
+            push!(names, name)
+        end
+    end
+    length(names) == 1 || throw(
+        JuliaHubError("Could not uniquely resolve the OpenAPI node name for $(node).")
+    )
+    return only(names)
+end
+
+function _openapi_job_form(j::_JobSubmission1, node_name::AbstractString; artifacts=nothing)
+    args = JSON.parse(j.args)
+    alias = pop!(args, "jobname", nothing)
+    # The legacy route drops these keys from the user environment server-side (the
+    # server derives jr_uuid and computes the others), so drop them here too.
+    for key in ("jr_uuid", "cpu (threads)", "gpu", "workers", "memory")
+        pop!(args, key, nothing)
+    end
+
+    app_args = isnothing(j.appArgs) ? Dict() : JSON.parse(j.appArgs)
+    password = get(app_args, "password", nothing)
+    authentication = if isempty(app_args)
+        nothing
+    elseif !get(app_args, "authentication", true)
+        "none"
+    elseif get(app_args, "authorization", nothing) == "me"
+        "me"
+    elseif !isnothing(password)
+        "password"
+    else
+        "juliahub"
+    end
+
+    product = if !isnothing(j.product_name)
+        j.product_name
+    elseif !isnothing(j.package_name)
+        "package-batch"
+    elseif isnothing(j.appType)
+        "standard-batch"
+    else
+        j.appType
+    end
+
+    revision_type, revision_value = if isnothing(j.package_name)
+        nothing, nothing
+    elseif !isnothing(j.git_revision)
+        "revision", j.git_revision
+    elseif isnothing(j.branch_name)
+        "latest_release", nothing
+    elseif j.branch_name == "HEAD"
+        "head", nothing
+    else
+        "branch", j.branch_name
+    end
+
+    fields = (
+        "product_name" => product,
+        "node" => node_name,
+        "node_count" => parse(Int, j.nworkers) + 1,
+        "node_process_per" => j.isthreaded == "true" ? 1 : j.cpu,
+        "worker_pool_type" => j.elastic == "true" ? "elastic" : "fixed",
+        "worker_min_required" => j.min_workers_required,
+        "image_name" => j.image,
+        "image_tag" => j.image_tag,
+        "image_sha" => j.image_sha256,
+        "interactive_port" => get(app_args, "port", nothing),
+        "interactive_authentication" => authentication,
+        "interactive_password" => password,
+        "interactive_dns_prefix" => j.dns_prefix,
+        "user_env" => JSON.json(args),
+        "alias" => alias,
+        "limit_type" => j.limit_type,
+        "limit_value" => j.limit_value,
+        "package_name" => j.package_name,
+        "package_registry" => j.registry_name,
+        "package_revision_type" => revision_type,
+        "package_revision_value" => revision_value,
+        "project_id" => j.projectid,
+        "file_appbundle_info" => j.appbundle_upload_info,
+        "sysimage_build" => j.sysimage_build == "true" ? "true" : nothing,
+        "sysimage_build_manifest_sha" => j.sysimage_manifest_sha,
+    )
+    parts = Pair{String, Any}[
+        name => string(value) for (name, value) in fields if !isnothing(value)
+    ]
+    files = (
+        ("file_code_jl", "code.jl", j.usercode),
+        ("file_project_toml", "Project.toml", j.projecttoml),
+        ("file_manifest_toml", "Manifest.toml", j.manifesttoml),
+        ("file_artifacts_toml", "Artifacts.toml", artifacts),
+    )
+    for (name, filename, value) in files
+        isnothing(value) || push!(parts, name => HTTP.Multipart(filename, IOBuffer(value)))
+    end
+    return HTTP.Form(parts)
+end
+
+function _submit_job_openapi(
+    auth::Authentication, j::_JobSubmission1, node::NodeSpec; artifacts=nothing
+)
+    form = _openapi_job_form(j, _openapi_node_name(auth, node); artifacts)
+    r = _restcall(auth, :POST, ("api", "v1", "jobs"), form)
+    if r.status == 200
+        response, _ = _parse_response_json(r, AbstractDict)
+        data = _get_json(response, "data", AbstractDict)
+        return _get_json(data, "job_name", String)
     end
     _throw_invalidresponse(r)
 end
@@ -1456,7 +1576,14 @@ function submit_job(
         # if present in WorkloadConfig, we also pass image_sha256 along
         image_sha256=c._image_sha256,
     )
-    jobname = _submit_job(auth, submission)
+    jobname = if auth._api_version >= _OPENAPI_JOBS_VERSION
+        artifacts =
+            c.app isa BatchJob && c.app.environment isa _ScriptEnvironment ?
+            c.app.environment.artifacts_toml : nothing
+        _submit_job_openapi(auth, submission, c.compute.node; artifacts)
+    else
+        _submit_job_legacy(auth, submission)
+    end
     return job(jobname; auth)
 end
 

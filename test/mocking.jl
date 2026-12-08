@@ -408,6 +408,26 @@ function _restcall_mocked(method, url, headers, payload; query)
             #! format: on
         end
         applications_myapps |> jsonresponse(200)
+    elseif (method == :GET) && endswith(url, "/api/v1/config/compute/nodes")
+        [
+            Dict("node" => "m62", "vcpus" => 2, "memory" => 8, "gpu_count" => 0),
+            Dict("node" => "m64", "vcpus" => 4, "memory" => 16, "gpu_count" => 0),
+            Dict("node" => "r62", "vcpus" => 2, "memory" => 16, "gpu_count" => 0),
+            Dict("node" => "p31", "vcpus" => 8, "memory" => 61, "gpu_count" => 1),
+        ] |> jsonresponse(200)
+    elseif (method == :POST) && endswith(url, "/api/v1/jobs")
+        request = HTTP.Request(
+            "POST", url,
+            ["Content-Type" => "multipart/form-data; boundary=$(payload.boundary)"],
+            read(payload),
+        )
+        MOCK_JULIAHUB_STATE[:openapi_submit_parts] = Dict(
+            part.name => (; part.filename, content=String(read(part.data)))
+            for part in HTTP.parse_multipart_form(request)
+        )
+        get(MOCK_JULIAHUB_STATE, :openapi_submit_response) do
+            Dict("data" => Dict("job_name" => "jr-xf4tslavut")) |> jsonresponse(200)
+        end
     elseif (method == :POST) && endswith(url, "juliaruncloud/submit_job")
         submit_job_response = get(MOCK_JULIAHUB_STATE, :submit_job_response, nothing)
         if submit_job_response !== nothing
@@ -447,8 +467,12 @@ function _restcall_mocked(method, url, headers, payload; query)
         jobs_overrides = get(MOCK_JULIAHUB_STATE, :jobs, Dict{Int, Any}())
         jobs = [mock_job(i) for i = 1:njobs]
         jobs |> jsonresponse(200)
-    elseif (method == :GET) && endswith(url, "juliaruncloud/kill_job")
-        kill_jobname = _query_dict(query)["jobname"]
+    elseif ((method == :GET) && endswith(url, "juliaruncloud/kill_job")) ||
+        ((method == :DELETE) && occursin(r"/api/v1/jobs/[^/]+$", url))
+        MOCK_JULIAHUB_STATE[:kill_job_request] = (; method, url)
+        kill_jobname =
+            method == :DELETE ? URIs.unescapeuri(last(split(url, '/'))) :
+            _query_dict(query)["jobname"]
         idx = findfirst(isequal(kill_jobname), job_names)
         if isnothing(idx)
             JuliaHub._RESTResponse(403, "User does not have access to this job")
@@ -456,10 +480,9 @@ function _restcall_mocked(method, url, headers, payload; query)
             jobs_overrides = get!(MOCK_JULIAHUB_STATE, :jobs, Dict{String, Any}())
             job_info = get!(jobs_overrides, kill_jobname, Dict{String, Any}())
             job_info["status"] = "Stopped"
-            Dict{String, Any}(
-                "status" => true,
-                "message" => "Job $(kill_jobname) stopped successfully",
-            ) |> jsonresponse(200)
+            response = Dict{String, Any}("message" => "Job $(kill_jobname) stopped successfully")
+            method == :GET && (response["status"] = true)
+            response |> jsonresponse(200)
         end
     elseif (method == :POST) && endswith(url, "juliaruncloud/extend_job_time_limit")
         payload = JSON.parse(payload)
