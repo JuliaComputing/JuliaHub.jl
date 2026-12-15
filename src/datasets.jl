@@ -807,15 +807,15 @@ function _upload_dataset(upload_config, local_path; progress::Bool)
     if type != "S3" || !(vendor in ("aws", "minio"))
         throw(JuliaHubError("Unknown upload type ($type) or vendor ($vendor)"))
     end
+    rclone_env = _rclone_remote_env(upload_config)
+    bucket = upload_config["location"]["bucket"]
+    prefix = upload_config["location"]["prefix"]
+    remote_path = _check_rclone_remote_path("$bucket/$prefix")
+    # The configuration file is left empty, so that rclone would not pick up the user's
+    # own rclone configuration. The remote itself is configured via environment variables.
     mktemp() do rclone_conf_path, rclone_conf_io
+        close(rclone_conf_io)
         Mocking.@mock _rclone() do rclone_exe
-            _write_rclone_config(rclone_conf_io, upload_config)
-            close(rclone_conf_io)
-
-            bucket = upload_config["location"]["bucket"]
-            prefix = upload_config["location"]["prefix"]
-            remote_path = "$bucket/$prefix"
-
             # --s3-no-check-bucket - don't check the bucket exists
             # --s3-no-head - skip the post-upload HeadObject verification
             # --s3-no-head-object - skip the FS-init HeadObject probe rclone
@@ -846,11 +846,12 @@ function _upload_dataset(upload_config, local_path; progress::Bool)
                 pushfirst!(args, "--progress")
             end
 
-            run(```
-                $rclone_exe copyto $local_path "juliahub_remote:$remote_path"
+            cmd = ```
+                $rclone_exe copyto $local_path "$(_RCLONE_REMOTE):$remote_path"
                 --config $rclone_conf_path
                 $args
-                ```)
+                ```
+            _run_rclone(addenv(cmd, rclone_env))
         end
     end
 
@@ -877,15 +878,19 @@ function _close_dataset_version(
     return r
 end
 
-function _write_rclone_config(
-    io::IO;
+# Name of the rclone remote that dataset uploads and downloads go through.
+const _RCLONE_REMOTE = "juliahub_remote"
+
+# Returns the environment variables (RCLONE_CONFIG_<REMOTE>_<OPTION>) that configure the
+# rclone remote for a dataset transfer. Values containing control characters are rejected.
+function _rclone_remote_env(;
     region::AbstractString,
     access_key_id::AbstractString,
     secret_access_key::AbstractString,
     session_token::AbstractString,
     vendor::AbstractString,
     endpoint::AbstractString,
-)
+)::Dict{String, String}
     provider = if vendor == "aws"
         "AWS"
     elseif vendor == "minio"
@@ -893,40 +898,102 @@ function _write_rclone_config(
     else
         throw(JuliaHubError("Unknown storage backend $(vendor)"))
     end
-
-    write(
-        io,
-        """
-[juliahub_remote]
-type = s3
-provider = $provider
-env_auth = false
-access_key_id = $access_key_id
-secret_access_key = $secret_access_key
-session_token = $session_token
-region = $region
-endpoint = $endpoint
-location_constraint = $region
-acl = private
-server_side_encryption =
-storage_class =
-""",
+    options = (
+        "type" => "s3",
+        "provider" => provider,
+        "env_auth" => "false",
+        "access_key_id" => access_key_id,
+        "secret_access_key" => secret_access_key,
+        "session_token" => session_token,
+        "region" => region,
+        "endpoint" => endpoint,
+        "location_constraint" => region,
+        "acl" => "private",
+        "server_side_encryption" => "",
+        "storage_class" => "",
+    )
+    prefix = string("RCLONE_CONFIG_", uppercase(_RCLONE_REMOTE), "_")
+    return Dict{String, String}(
+        string(prefix, uppercase(key)) => _check_rclone_value(key, value)
+        for (key, value) in options
     )
 end
 
-function _write_rclone_config(io::IO, upload_config::AbstractDict)
-    region = upload_config["location"]["region"]
-    access_key_id = upload_config["credentials"]["access_key_id"]
-    secret_access_key = upload_config["credentials"]["secret_access_key"]
-    session_token = upload_config["credentials"]["session_token"]
-    vendor = upload_config["vendor"]
-    endpoint = get(upload_config["credentials"], "endpoint_url", "")
-    _write_rclone_config(
-        io; region, access_key_id, secret_access_key, session_token, vendor, endpoint
+function _rclone_remote_env(upload_config::AbstractDict)
+    credentials = upload_config["credentials"]
+    _rclone_remote_env(;
+        region=upload_config["location"]["region"],
+        access_key_id=credentials["access_key_id"],
+        secret_access_key=credentials["secret_access_key"],
+        session_token=credentials["session_token"],
+        vendor=upload_config["vendor"],
+        endpoint=get(credentials, "endpoint_url", ""),
     )
+end
+
+# The rclone command's environment contains the storage credentials, and the exceptions
+# that run() throws (ProcessFailedException on a non-zero exit, IOError if the process
+# can not be started) print the command together with its whole environment. So we check
+# the exit code ourselves, and do not pass on the original exception.
+function _run_rclone(cmd::Cmd; quiet::Bool=false)
+    cmd = ignorestatus(cmd)
+    p = try
+        run(quiet ? pipeline(cmd; stdout=devnull) : cmd)
+    catch e
+        e isa InterruptException && rethrow()
+        reason = e isa Base.IOError ? Base.struverror(e.code) : string(typeof(e))
+        throw(JuliaHubError("Unable to start rclone: $(reason)"))
+    end
+    success(p) || throw(JuliaHubError("rclone failed with exit code $(p.exitcode)"))
+    return nothing
+end
+
+# Rejects server-supplied values that contain control characters (newlines in particular).
+# The value itself is not included in the error message, since it may be a secret.
+function _check_rclone_value(name::AbstractString, value::AbstractString)
+    if any(iscntrl, value)
+        throw(JuliaHubError("Invalid '$name' value from the server: contains control characters"))
+    end
+    return String(value)
+end
+
+# The remote path is assembled from server-supplied values (bucket, prefix, blobstore path).
+# It should not be able to step out of the dataset's location with '..' segments.
+function _check_rclone_remote_path(path::AbstractString)
+    _check_rclone_value("remote path", path)
+    if any(==(".."), split(path, '/'))
+        throw(JuliaHubError("Invalid remote path from the server, contains '..': $(path)"))
+    end
+    return String(path)
+end
+
+# The dataset credentials request carries the user's JuliaHub token, so it must only
+# be sent to the JuliaHub instance the user is authenticated with, and not to a host
+# named in the server's response.
+function _check_credentials_url(auth::Authentication, url::AbstractString)
+    uri = try
+        URIs.URI(url)
+    catch e
+        throw(JuliaHubError("Invalid credentials_url from the server: $(url)", e, catch_backtrace()))
+    end
+    default_port(u) =
+        isempty(u.port) ? get(Dict("https" => "443", "http" => "80"), u.scheme, "") : u.port
+    same_origin =
+        (uri.scheme == auth.server.scheme) &&
+        (lowercase(uri.host) == lowercase(auth.server.host)) &&
+        (default_port(uri) == default_port(auth.server))
+    if !same_origin
+        throw(
+            JuliaHubError(
+                "Refusing to send credentials: credentials_url ($(url)) is not on the JuliaHub server ($(auth.server))",
+            ),
+        )
+    end
+    return nothing
 end
 
 function _get_dataset_credentials(auth::Authentication, dataset::Dataset)
+    _check_credentials_url(auth, dataset._storage.credentials_url)
     r = @_httpcatch HTTP.get(dataset._storage.credentials_url, _authheaders(auth))
     r.status == 200 || _throw_invalidresponse(r; msg="Unable get credentials for $(dataset)")
     credentials, _ = _parse_response_json(r, AbstractDict)
@@ -1026,10 +1093,19 @@ function download_dataset(
 
     bucket = dataset._storage.bucket
     prefix = dataset._storage.prefix
-    remote_uri = "juliahub_remote:$bucket/$prefix/$(dataset.uuid)/$(version_info._blobstore_path)"
+    remote_path = "$bucket/$prefix/$(dataset.uuid)/$(version_info._blobstore_path)"
     if dataset.dtype == "Blob"
-        remote_uri *= "/data"
+        remote_path *= "/data"
     end
+    remote_uri = string(_RCLONE_REMOTE, ":", _check_rclone_remote_path(remote_path))
+    rclone_env = _rclone_remote_env(;
+        region=dataset._storage.region,
+        access_key_id=credentials["access_key_id"],
+        secret_access_key=credentials["secret_access_key"],
+        session_token=credentials["session_token"],
+        vendor=vendor,
+        endpoint=endpoint,
+    )
 
     # Check the local path and create the root directory if need be.
     # We'll do it after fetching the credentials, in case that errors.
@@ -1043,19 +1119,11 @@ function download_dataset(
         isdir(local_directory) || mkpath(local_directory)
     end
 
+    # As in _upload_dataset, the configuration file is left empty and the remote is
+    # configured via environment variables.
     mktemp() do rclone_conf_path, rclone_conf_io
+        close(rclone_conf_io)
         Mocking.@mock _rclone() do rclone_exe
-            _write_rclone_config(
-                rclone_conf_io;
-                region=dataset._storage.region,
-                access_key_id=credentials["access_key_id"],
-                secret_access_key=credentials["secret_access_key"],
-                session_token=credentials["session_token"],
-                vendor=vendor,
-                endpoint=endpoint,
-            )
-            close(rclone_conf_io)
-
             cmd = ```
                 $rclone_exe copyto "$remote_uri" "$local_path"
                 --config $rclone_conf_path
@@ -1063,8 +1131,7 @@ function download_dataset(
                 --s3-no-check-bucket
                 --no-check-dest
             ```
-            quiet && (cmd = pipeline(cmd; stdout=devnull))
-            run(cmd)
+            _run_rclone(addenv(cmd, rclone_env); quiet)
         end
     end
     return local_path
