@@ -227,6 +227,130 @@ end
     end
 end
 
+@testset "rclone remote configuration" begin
+    creds = (;
+        region="us-east-1", access_key_id="AKIA", secret_access_key="secret",
+        session_token="token", vendor="aws", endpoint="",
+    )
+    let env = JuliaHub._rclone_remote_env(; creds...)
+        @test env["RCLONE_CONFIG_JULIAHUB_REMOTE_TYPE"] == "s3"
+        @test env["RCLONE_CONFIG_JULIAHUB_REMOTE_PROVIDER"] == "AWS"
+        @test env["RCLONE_CONFIG_JULIAHUB_REMOTE_ENV_AUTH"] == "false"
+        @test env["RCLONE_CONFIG_JULIAHUB_REMOTE_SECRET_ACCESS_KEY"] == "secret"
+        @test env["RCLONE_CONFIG_JULIAHUB_REMOTE_LOCATION_CONSTRAINT"] == "us-east-1"
+        @test all(startswith("RCLONE_CONFIG_JULIAHUB_REMOTE_"), keys(env))
+    end
+    @test JuliaHub._rclone_remote_env(; creds..., vendor="minio")["RCLONE_CONFIG_JULIAHUB_REMOTE_PROVIDER"] ==
+        "Minio"
+    @test_throws JuliaHub.JuliaHubError JuliaHub._rclone_remote_env(; creds..., vendor="gcs")
+    # Server-supplied values must not be able to smuggle in additional rclone options.
+    for key in (:region, :access_key_id, :secret_access_key, :session_token, :endpoint),
+        bad in ("x\ntype = local", "x\r\ntype = local", "x\rtype = local", "x\0", "x\e")
+
+        @test_throws JuliaHub.JuliaHubError JuliaHub._rclone_remote_env(; creds..., key => bad)
+    end
+    # The secret must not end up in the error message.
+    let e = try
+            JuliaHub._rclone_remote_env(; creds..., secret_access_key="hunter2\ntype = local")
+        catch e
+            e
+        end
+        @test e isa JuliaHub.JuliaHubError
+        @test !occursin("hunter2", sprint(showerror, e))
+    end
+
+    @test JuliaHub._check_rclone_remote_path("bucket/prefix/uuid/u2/data") ==
+        "bucket/prefix/uuid/u2/data"
+    @test JuliaHub._check_rclone_remote_path("bucket/a..b/.x/data") == "bucket/a..b/.x/data"
+    @test_throws JuliaHub.JuliaHubError JuliaHub._check_rclone_remote_path("bucket/../../etc")
+    @test_throws JuliaHub.JuliaHubError JuliaHub._check_rclone_remote_path("bucket/p/..")
+    @test_throws JuliaHub.JuliaHubError JuliaHub._check_rclone_remote_path("bucket/p\n/x")
+
+    # The upload is refused before rclone is invoked.
+    let upload_config = Dict{String, Any}(
+            "upload_type" => "S3", "vendor" => "aws",
+            "location" => Dict{String, Any}(
+                "bucket" => "bucket", "prefix" => "prefix", "region" => "us-east-1"
+            ),
+            "credentials" => Dict{String, Any}(
+                "access_key_id" => "AKIA", "secret_access_key" => "x\ntype = local",
+                "session_token" => "token",
+            ),
+        )
+        @test_throws JuliaHub.JuliaHubError JuliaHub._upload_dataset(
+            upload_config, @__FILE__; progress=false
+        )
+        upload_config["credentials"]["secret_access_key"] = "secret"
+        upload_config["location"]["prefix"] = "../../home"
+        @test_throws JuliaHub.JuliaHubError JuliaHub._upload_dataset(
+            upload_config, @__FILE__; progress=false
+        )
+    end
+end
+
+@testset "rclone failures do not leak credentials" begin
+    cmd = addenv(
+        `$(Base.julia_cmd()) --startup-file=no -e "exit(3)"`, "RCLONE_TEST_SECRET" => "hunter2"
+    )
+    e = try
+        JuliaHub._run_rclone(cmd; quiet=true)
+    catch e
+        e
+    end
+    @test e isa JuliaHub.JuliaHubError
+    @test occursin("exit code 3", sprint(showerror, e))
+    @test !occursin("hunter2", sprint(showerror, e))
+    @test JuliaHub._run_rclone(`$(Base.julia_cmd()) --startup-file=no -e "exit(0)"`) === nothing
+    # Same, if the process can not be started at all.
+    missing_exe = joinpath(mktempdir(), "no-such-rclone")
+    # The whole exception stack is checked, since an uncaught error prints all of it.
+    errors = try
+        JuliaHub._run_rclone(addenv(`$(missing_exe) copyto`, "RCLONE_TEST_SECRET" => "hunter2"))
+    catch
+        stack = @static VERSION >= v"1.7" ? current_exceptions() : Base.catch_stack()
+        [first(s) for s in stack]
+    end
+    @test length(errors) == 1
+    @test errors[1] isa JuliaHub.JuliaHubError
+    @test occursin("Unable to start rclone", sprint(showerror, errors[1]))
+    @test !any(e -> occursin("hunter2", sprint(showerror, e)), errors)
+end
+
+@testset "credentials_url origin check" begin
+    auth = DEFAULT_GLOBAL_MOCK_AUTH # https://juliahub.com
+    for url in (
+        "https://juliahub.com/datasets/abc/credentials",
+        "https://JuliaHub.com/datasets/abc/credentials",
+        "https://juliahub.com:443/datasets/abc/credentials",
+    )
+        @test JuliaHub._check_credentials_url(auth, url) === nothing
+    end
+    for url in (
+        "https://evil.example.com/credentials",
+        "http://juliahub.com/datasets/abc/credentials",
+        "https://juliahub.com:8443/datasets/abc/credentials",
+        "https://juliahub.com.evil.example.com/credentials",
+        "https://juliahub.com@evil.example.com/credentials",
+        "/datasets/abc/credentials",
+        "...",
+    )
+        @test_throws JuliaHub.JuliaHubError JuliaHub._check_credentials_url(auth, url)
+    end
+    # _get_dataset_credentials refuses before making any request (an HTTP request to
+    # evil.example.com would fail differently, with a connection error).
+    let d = _dataset_json("username/example-dataset"; version_sizes=[1])
+        d["credentials_url"] = "https://evil.example.com/credentials"
+        ds = JuliaHub.Dataset(d)
+        e = try
+            JuliaHub._get_dataset_credentials(auth, ds)
+        catch e
+            e
+        end
+        @test e isa JuliaHub.JuliaHubError
+        @test occursin("Refusing to send credentials", sprint(showerror, e))
+    end
+end
+
 @testset "JuliaHub.download_dataset" begin
     empty!(MOCK_JULIAHUB_STATE)
     # The mocked _rclone() prints, so we can override it here.
