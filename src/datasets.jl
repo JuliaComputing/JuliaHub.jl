@@ -937,13 +937,18 @@ end
 # the exit code ourselves, and do not pass on the original exception.
 function _run_rclone(cmd::Cmd; quiet::Bool=false)
     cmd = ignorestatus(cmd)
+    # The error is thrown after the catch block has exited, since an exception thrown
+    # inside it would keep the original exception on the exception stack, and that gets
+    # printed too ("caused by: ...").
+    start_error = nothing
     p = try
         run(quiet ? pipeline(cmd; stdout=devnull) : cmd)
     catch e
         e isa InterruptException && rethrow()
-        reason = e isa Base.IOError ? Base.struverror(e.code) : string(typeof(e))
-        throw(JuliaHubError("Unable to start rclone: $(reason)"))
+        start_error = e isa Base.IOError ? Base.struverror(e.code) : string(typeof(e))
+        nothing
     end
+    isnothing(start_error) || throw(JuliaHubError("Unable to start rclone: $(start_error)"))
     success(p) || throw(JuliaHubError("rclone failed with exit code $(p.exitcode)"))
     return nothing
 end

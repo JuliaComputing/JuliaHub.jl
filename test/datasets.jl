@@ -303,14 +303,17 @@ end
     @test JuliaHub._run_rclone(`$(Base.julia_cmd()) --startup-file=no -e "exit(0)"`) === nothing
     # Same, if the process can not be started at all.
     missing_exe = joinpath(mktempdir(), "no-such-rclone")
-    e = try
+    # The whole exception stack is checked, since an uncaught error prints all of it.
+    errors = try
         JuliaHub._run_rclone(addenv(`$(missing_exe) copyto`, "RCLONE_TEST_SECRET" => "hunter2"))
-    catch e
-        e
+    catch
+        stack = @static VERSION >= v"1.7" ? current_exceptions() : Base.catch_stack()
+        [first(s) for s in stack]
     end
-    @test e isa JuliaHub.JuliaHubError
-    @test occursin("Unable to start rclone", sprint(showerror, e))
-    @test !occursin("hunter2", sprint(showerror, e))
+    @test length(errors) == 1
+    @test errors[1] isa JuliaHub.JuliaHubError
+    @test occursin("Unable to start rclone", sprint(showerror, errors[1]))
+    @test !any(e -> occursin("hunter2", sprint(showerror, e)), errors)
 end
 
 @testset "credentials_url origin check" begin
