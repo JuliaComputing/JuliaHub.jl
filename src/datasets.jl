@@ -985,7 +985,7 @@ function _check_credentials_url(auth::Authentication, url::AbstractString)
     if !same_origin
         throw(
             JuliaHubError(
-                "Refusing to send credentials: credentials_url ($(url)) is not on the JuliaHub server ($(auth.server))",
+                "Refusing to send credentials: credentials_url ($(url)) is not on the JuliaHub server ($(auth.server))"
             ),
         )
     end
